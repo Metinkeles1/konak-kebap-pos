@@ -6,6 +6,7 @@ import Link from 'next/link';
 import { para } from '@/lib/format';
 import { ODEME_ARACLARI } from '@/lib/odeme';
 import { Ikon, type IkonAd } from '@/components/PosIkon';
+import { porsiyonEtiket } from '@/lib/porsiyon';
 import type {
   GecmisAdisyon,
   GecmisTahsilat,
@@ -148,8 +149,10 @@ function MasaKarti({ a }: { a: GecmisAdisyon }) {
                       {k.adet}×
                     </span>{' '}
                     {k.urunAd}
-                    {k.yarim && (
-                      <span className="ml-1 text-[11px] text-sky-300">yarım</span>
+                    {porsiyonEtiket(k.porsiyon) && (
+                      <span className="ml-1 text-[11px] text-sky-300">
+                        {porsiyonEtiket(k.porsiyon)?.toLocaleLowerCase('tr')}
+                      </span>
                     )}
                     {k.kaynakMasa && (
                       <span className="ml-1 text-[11px] text-slate-500">

@@ -2,18 +2,20 @@ import { NextResponse } from 'next/server';
 import { db } from '@/lib/db';
 import { masaAdisyonuAc } from '@/lib/masa-adisyon';
 import { olcumBaslat } from '@/lib/olcum';
+import { istektenPorsiyon, porsiyonFiyat, yarimMi } from '@/lib/porsiyon';
 import { toplamYenidenHesapla } from '@/lib/hesap';
 import { tetikle } from '@/lib/pusher-server';
 import { SALON_KANAL, OLAY_MASA, MUTFAK_KANAL, OLAY_MUTFAK } from '@/lib/realtime';
 
-// Adisyona kalem ekle. Yarım porsiyon = yarım fiyat (SETUP §8).
+// Adisyona kalem ekle. Porsiyon (½ / 1 / 1½) fiyatı çarpar: birimFiyat tam
+// porsiyon fiyatı olarak gelir, satıra tam × porsiyon kilitlenir (SETUP §8).
 // adisyonId yoksa masaId ile gelinir: boş masanın İLK ürünü adisyonu AYNI
 // transaction'da açar → istemci önce adisyon açmayı bekleyip sonra kalem
 // göndermez (iki ardışık ağ turu yerine tek tur).
 export async function POST(req: Request) {
   const olcum = olcumBaslat('POST /api/kalem');
-  const { adisyonId: gelenAdisyonId, masaId, urunId, urunAd, birimFiyat, adet, yarim, not } =
-    await req.json();
+  const govde = await req.json();
+  const { adisyonId: gelenAdisyonId, masaId, urunId, urunAd, birimFiyat, adet, not } = govde;
 
   if (
     (typeof gelenAdisyonId !== 'number' && typeof masaId !== 'number') ||
@@ -24,7 +26,8 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: 'geçersiz veri' }, { status: 400 });
   }
 
-  const fiyat = yarim ? birimFiyat / 2 : birimFiyat;
+  const p = istektenPorsiyon(govde);
+  const fiyat = porsiyonFiyat(birimFiyat, p);
   const adetN = Number(adet) > 0 ? Number(adet) : 1;
   const temizNot = typeof not === 'string' && not.trim() ? not.trim() : null;
 
@@ -42,20 +45,21 @@ export async function POST(req: Request) {
       throw new Error('Açık adisyon bulunamadı');
     }
 
-    // Sade satır = yarım/not YOK, ikram değil, açık, birleştirmeden gelmemiş.
+    // Sade satır = tam porsiyon, not YOK, ikram değil, açık, birleştirmeden gelmemiş.
     // Varsa adedini artır; yoksa yeni satır → "5 lahmacun" tek satırda ×5 olur.
     // NOT: Eşzamanlı create yarışı istemcide sıraya alınarak (serialize) önlenir;
     // bu yüzden burada DB satır kilidine (FOR UPDATE) gerek yok.
     // DİKKAT: "not" alanı Prisma where'de rezerve operatörle çakışır → filtreyi
     // where'e koyma, çekip JS'te `not === null` uygula (motor paniğini önler).
     const sade =
-      !yarim && !temizNot
+      p === 1 && !temizNot
         ? (
             await tx.adisyonKalem.findMany({
               where: {
                 adisyonId,
                 urunId,
-                yarim: false,
+                porsiyon: 1,
+                yarim: false, // eski yarım kayıtlarda porsiyon=1 kalmış olabilir
                 ikram: false,
                 durum: 'acik',
                 kaynakMasa: null,
@@ -80,7 +84,8 @@ export async function POST(req: Request) {
           urunAd,
           birimFiyat: fiyat,
           adet: adetN,
-          yarim: !!yarim,
+          porsiyon: p,
+          yarim: yarimMi(p),
           not: temizNot,
         },
         select: { id: true },

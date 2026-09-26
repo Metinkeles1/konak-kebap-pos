@@ -6,6 +6,7 @@
 import { db } from '@/lib/db';
 import { getMenu } from '@/lib/menu';
 import { ayirNot, istasyonBul, mutfagaGider } from '@/lib/mutfak';
+import { kayittanPorsiyon } from '@/lib/porsiyon';
 
 // Bir kalemin "ek sipariş" sayılması için ilk kalemden bu kadar sonra eklenmiş
 // olması gerekir (ms). Aynı turda girilen kalemler ek sayılmaz.
@@ -17,7 +18,7 @@ export type MutfakKalem = {
   adet: number;
   istasyon: string; // istasyon anahtarı: "izgara" | "firin" | "ocak"
   durum: string; // mutfakDurum: "bekliyor" | "hazir"
-  yarim: boolean;
+  porsiyon: number;
   ikram: boolean;
   cipler: string[]; // tanınan tercihler (Acılı, Orta, Soğansız…)
   ozelNot: string | null; // serbest/özel not (alerji vb.) — uyarı bandı
@@ -72,7 +73,7 @@ export async function getMutfakSiparisleri(): Promise<MutfakSiparis[]> {
         adet: k.adet,
         istasyon: ist?.key ?? 'ocak',
         durum: k.mutfakDurum,
-        yarim: k.yarim,
+        porsiyon: kayittanPorsiyon(k),
         ikram: k.ikram,
         cipler,
         ozelNot: ozel,

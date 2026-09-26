@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useNow } from '@/lib/useNow';
 import { ISTASYONLAR, ISTASYON_SIRA } from '@/lib/mutfak';
 import type { MutfakKalem, MutfakSiparis } from '@/lib/mutfak-siparis';
+import { porsiyonEtiket } from '@/lib/porsiyon';
 import {
   MUTFAK_KANAL,
   OLAY_MUTFAK,
@@ -884,9 +885,9 @@ function KalemSatiri({ k, onTik, ek }: { k: MutfakKalem; onTik: () => void; ek?:
       <span className="min-w-0 flex-1">
         <span className={`text-[15px] font-bold leading-tight ${hazir ? 'line-through' : ''}`}>
           {k.urunAd}
-          {k.yarim && (
+          {porsiyonEtiket(k.porsiyon) && (
             <span className="ml-1.5 rounded bg-amber-500/15 px-1.5 py-0.5 align-middle text-[11px] font-bold text-amber-300">
-              YARIM
+              {porsiyonEtiket(k.porsiyon)?.toLocaleUpperCase('tr')}
             </span>
           )}
           {k.ikram && (

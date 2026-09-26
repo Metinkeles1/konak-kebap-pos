@@ -3,6 +3,7 @@
 import React, { useMemo, useSyncExternalStore } from 'react';
 import type { AdisyonDetay, KalemDetay } from '@/lib/adisyon';
 import { para } from '@/lib/format';
+import { porsiyonEtiket } from '@/lib/porsiyon';
 
 // Termal hesap fişi — 80mm yazıcı (basılabilir ~72mm). Paket fişiyle aynı iskelet,
 // içerik adisyona göre (masa + kalemler + KALAN). Baskı: window.print() + @media print.
@@ -84,7 +85,9 @@ function KalemSatiri({ k }: { k: KalemDetay }) {
     >
       <span style={{ minWidth: 0, whiteSpace: 'normal', overflowWrap: 'break-word', lineHeight: 1.25, fontWeight: 700 }}>
         {k.urunAd}
-        {k.yarim && <span style={{ fontWeight: 400, fontSize: '0.85em' }}> (Yarım)</span>}
+        {porsiyonEtiket(k.porsiyon) && (
+          <span style={{ fontWeight: 400, fontSize: '0.85em' }}> ({porsiyonEtiket(k.porsiyon)})</span>
+        )}
         {k.ikram && <span style={{ fontWeight: 400, fontSize: '0.85em' }}> (İkram)</span>}
       </span>
       <span style={{ textAlign: 'center', whiteSpace: 'nowrap' }}>x{k.adet}</span>

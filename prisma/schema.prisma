@@ -102,7 +102,8 @@ model AdisyonKalem {
   urunAd     String // anlık kopya — menü değişse de geçmiş bozulmaz
   birimFiyat Decimal
   adet       Int      @default(1)
-  yarim      Boolean  @default(false) // yarım porsiyon mu
+  porsiyon   Float    @default(1) // porsiyon çarpanı: 0.5 yarım, 1 tam, 1.5 bir buçuk (src/lib/porsiyon.ts)
+  yarim      Boolean  @default(false) // ESKİ: porsiyon öncesi kayıtlar için; yeni yazımda porsiyon===0.5 ile senkron
   ikram      Boolean  @default(false) // ikram (ücretsiz) — toplama 0 sayılır, fişte/ekranda görünür
   durum      String   @default("acik") // "acik" | "odendi" (kalem bazlı bölme için)
   kaynakMasa String? // birleştirmede geldiği masa adı (örn. "İÇ4")

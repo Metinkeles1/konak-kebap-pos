@@ -22,6 +22,13 @@ import { snapshotMasaGuncelle } from '@/lib/salon-snapshot';
 import { gecenSure, para } from '@/lib/format';
 import { ODEME_ARACLARI, YEMEK_KARTLARI, type OdemeArac } from '@/lib/odeme';
 import { useNow } from '@/lib/useNow';
+import {
+  PORSIYONLAR,
+  porsiyonFiyat,
+  porsiyonRozet,
+  tamFiyat,
+  type Porsiyon,
+} from '@/lib/porsiyon';
 import { AdisyonFis } from '@/components/receipt/AdisyonFis';
 import { MutfakFisi } from '@/components/receipt/MutfakFisi';
 import {
@@ -171,7 +178,7 @@ export function AdisyonClient({
   // Düzenle popover'ı: dokunulan SEPET KALEMİ + adet/porsiyon/not seçimi
   const [duzenle, setDuzenle] = useState<KalemDetay | null>(null);
   const [pAdet, setPAdet] = useState(1);
-  const [pYarim, setPYarim] = useState(false);
+  const [pPorsiyon, setPPorsiyon] = useState<Porsiyon>(1);
   const [pIkram, setPIkram] = useState(false);
   const [pNotlar, setPNotlar] = useState<Set<string>>(new Set());
   const [pSerbest, setPSerbest] = useState('');
@@ -443,7 +450,7 @@ export function AdisyonClient({
     const mevcut = kalemlerRef.current.find(
       (k) =>
         k.urunId === urun.id &&
-        !k.yarim &&
+        k.porsiyon === 1 &&
         !k.ikram &&
         !k.not &&
         k.durum === 'acik' &&
@@ -467,7 +474,7 @@ export function AdisyonClient({
           urunAd: urun.name,
           birimFiyat: urun.price,
           adet: 1,
-          yarim: false,
+          porsiyon: 1,
           ikram: false,
           durum: 'acik',
           kaynakMasa: null,
@@ -492,7 +499,7 @@ export function AdisyonClient({
             urunAd: urun.name,
             birimFiyat: urun.price,
             adet: 1,
-            yarim: false,
+            porsiyon: 1,
           }),
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -511,14 +518,14 @@ export function AdisyonClient({
     });
   }, [detay.masaId, kuyrukla, optimistikUygula, kayitBasarisiz]);
 
-  // Sepet kalemine dokun → o kalemi düzenle (adet / yarım / not). Ödenmiş kalem
+  // Sepet kalemine dokun → o kalemi düzenle (adet / porsiyon / not). Ödenmiş kalem
   // düzenlenemez. Kaydı süren (geçici id'li) satır da düzenlenir: istek kuyrukta
   // eklemeden SONRA gider ve id'yi o an çözer (idCoz).
   function duzenleAc(k: KalemDetay) {
     if (k.durum !== 'acik') return;
     setDuzenle(k);
     setPAdet(k.adet);
-    setPYarim(k.yarim);
+    setPPorsiyon(k.porsiyon as Porsiyon);
     setPIkram(k.ikram);
     const { notlar, serbest } = notAyikla(k.not);
     setPNotlar(notlar);
@@ -528,7 +535,7 @@ export function AdisyonClient({
   function duzenleOnayla() {
     const k = duzenle;
     if (!k) return;
-    const baz = k.yarim ? k.birimFiyat * 2 : k.birimFiyat; // satırın tam (kilitli) fiyatı
+    const baz = tamFiyat(k.birimFiyat, k.porsiyon); // satırın tam porsiyon (kilitli) fiyatı
     const notlar = [...pNotlar];
     if (pSerbest.trim()) notlar.push(pSerbest.trim());
     const not = notlar.join(', ') || null;
@@ -539,7 +546,7 @@ export function AdisyonClient({
     optimistikUygula({
       tip: 'guncelle',
       id: k.id,
-      veri: { adet: pAdet, yarim: pYarim, ikram: pIkram, birimFiyat: pYarim ? baz / 2 : baz, not },
+      veri: { adet: pAdet, porsiyon: pPorsiyon, ikram: pIkram, birimFiyat: porsiyonFiyat(baz, pPorsiyon), not },
     });
     // Kuyruğa al: uçuşta olan ekleme istekleri bitmeden gitmesin, yoksa
     // sunucu adedi tekrar artırıp bu düşürmeyi ezer ("4'e düşüremiyorum").
@@ -554,7 +561,7 @@ export function AdisyonClient({
             kalemId,
             birimFiyat: baz,
             adet: pAdet,
-            yarim: pYarim,
+            porsiyon: pPorsiyon,
             ikram: pIkram,
             not,
           }),
@@ -1350,9 +1357,10 @@ export function AdisyonClient({
 
       {/* POPOVER: Sepet kalemini düzenle — adet + porsiyon + not + sil */}
       {duzenle && (() => {
-        const baz = duzenle.yarim ? duzenle.birimFiyat * 2 : duzenle.birimFiyat;
+        const baz = tamFiyat(duzenle.birimFiyat, duzenle.porsiyon);
         const urun = urunMap.get(duzenle.urunId);
-        const portionable = urun?.portionable ?? duzenle.yarim;
+        // Menüden kalkmış üründe mevcut porsiyon ≠ tam ise seçim yine gösterilsin.
+        const portionable = urun?.portionable ?? duzenle.porsiyon !== 1;
         return (
         <ModalKabuk
           baslik={duzenle.urunAd}
@@ -1377,9 +1385,11 @@ export function AdisyonClient({
                 <span className="text-emerald-300">İkram (ücretsiz)</span>
               ) : (
                 <>
-                  {para(pYarim ? baz / 2 : baz)}
-                  {pYarim && (
-                    <span className="ml-1 text-xs text-slate-500">(yarım)</span>
+                  {para(porsiyonFiyat(baz, pPorsiyon))}
+                  {pPorsiyon !== 1 && (
+                    <span className="ml-1 text-xs text-slate-500">
+                      ({pPorsiyon === 0.5 ? 'yarım' : '1,5 porsiyon'})
+                    </span>
                   )}
                 </>
               )}
@@ -1410,27 +1420,23 @@ export function AdisyonClient({
 
           {/* Porsiyon */}
           {portionable && (
-            <div className="mt-3 grid grid-cols-2 gap-2">
-              <button
-                onClick={() => setPYarim(false)}
-                className={`rounded-lg py-2 text-sm font-semibold ${
-                  !pYarim
-                    ? 'border-2 border-sky-400 bg-sky-400/10 text-sky-200'
-                    : 'border border-slate-700 text-slate-300'
-                }`}
-              >
-                Tam porsiyon
-              </button>
-              <button
-                onClick={() => setPYarim(true)}
-                className={`rounded-lg py-2 text-sm font-semibold ${
-                  pYarim
-                    ? 'border-2 border-sky-400 bg-sky-400/10 text-sky-200'
-                    : 'border border-slate-700 text-slate-300'
-                }`}
-              >
-                ½ Yarım ({para(baz / 2)})
-              </button>
+            <div className="mt-3 grid grid-cols-3 gap-2">
+              {PORSIYONLAR.map((p) => (
+                <button
+                  key={p}
+                  onClick={() => setPPorsiyon(p)}
+                  className={`flex flex-col items-center rounded-lg py-2 text-sm font-semibold ${
+                    pPorsiyon === p
+                      ? 'border-2 border-sky-400 bg-sky-400/10 text-sky-200'
+                      : 'border border-slate-700 text-slate-300'
+                  }`}
+                >
+                  {p === 0.5 ? '½ Yarım' : p === 1 ? 'Tam' : '1½ Porsiyon'}
+                  <span className="text-[11px] font-normal tabular-nums opacity-70">
+                    {para(porsiyonFiyat(baz, p))}
+                  </span>
+                </button>
+              ))}
             </div>
           )}
 
@@ -1493,7 +1499,7 @@ export function AdisyonClient({
             disabled={islem}
             className="mt-4 w-full rounded-xl bg-emerald-600 py-2.5 font-bold text-white hover:bg-emerald-500 disabled:opacity-50"
           >
-            Kaydet · {pIkram ? 'İkram' : para((pYarim ? baz / 2 : baz) * pAdet)}
+            Kaydet · {pIkram ? 'İkram' : para(porsiyonFiyat(baz, pPorsiyon) * pAdet)}
           </button>
           <button
             onClick={duzenleSil}
@@ -1679,9 +1685,9 @@ function KalemGrubu({
                 <span className={`truncate ${odendi ? 'line-through' : ''}`}>
                   {k.urunAd}
                 </span>
-                {k.yarim && (
+                {porsiyonRozet(k.porsiyon) && (
                   <span className="shrink-0 rounded bg-amber-500/20 px-1 text-[10px] font-bold text-amber-300">
-                    ½
+                    {porsiyonRozet(k.porsiyon)}
                   </span>
                 )}
                 {k.ikram && (

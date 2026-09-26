@@ -5,6 +5,7 @@
 import { db } from './db';
 import { gunAraligi, gunKaydir, istanbulTarih } from './gun';
 import { aracEtiket } from './odeme';
+import { kayittanPorsiyon } from './porsiyon';
 
 const YONTEM_ETIKET: Record<string, string> = {
   tam: 'Tüm masa',
@@ -21,7 +22,7 @@ export type GecmisKalem = {
   urunAd: string;
   adet: number;
   birimFiyat: number;
-  yarim: boolean;
+  porsiyon: number;
   ikram: boolean;
   kaynakMasa: string | null;
 };
@@ -90,6 +91,7 @@ export async function getMasaGecmisi(tarihStr?: string): Promise<MasaGecmisi> {
           adet: true,
           birimFiyat: true,
           yarim: true,
+          porsiyon: true,
           ikram: true,
           kaynakMasa: true,
         },
@@ -139,7 +141,7 @@ export async function getMasaGecmisi(tarihStr?: string): Promise<MasaGecmisi> {
         urunAd: k.urunAd,
         adet: k.adet,
         birimFiyat: Number(k.birimFiyat),
-        yarim: k.yarim,
+        porsiyon: kayittanPorsiyon(k),
         ikram: k.ikram,
         kaynakMasa: k.kaynakMasa,
       })),

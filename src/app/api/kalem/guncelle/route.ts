@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { db } from '@/lib/db';
 import { getMenu } from '@/lib/menu';
 import { mutfagaGider } from '@/lib/mutfak';
+import { istektenPorsiyon, porsiyonFiyat, yarimMi } from '@/lib/porsiyon';
 import { kapatKontrol, toplamYenidenHesapla } from '@/lib/hesap';
 import { tetikle } from '@/lib/pusher-server';
 import {
@@ -13,12 +14,14 @@ import {
   OLAY_MUTFAK_IPTAL,
 } from '@/lib/realtime';
 
-// Mevcut kalemi güncelle (adet / yarım / ikram / not) veya sil.
-// Yarım porsiyon = yarım fiyat, ikram = toplama 0 (SETUP §8). Tekrar dokununca
+// Mevcut kalemi güncelle (adet / porsiyon / ikram / not) veya sil.
+// Porsiyon fiyatı çarpar (birimFiyat tam porsiyon fiyatı gelir), ikram = toplama 0
+// (SETUP §8). Tekrar dokununca
 // adet artırmak için de kullanılır. Silinen kalem Iptal olarak kaydedilir (denetim).
 // Toplam/indirim yeniden hesaplanır; KALAN<=0 olursa adisyon kapanır (kapatKontrol).
 export async function POST(req: Request) {
-  const { kalemId, sil, birimFiyat, adet, yarim, ikram, not } = await req.json();
+  const govde = await req.json();
+  const { kalemId, sil, birimFiyat, adet, ikram, not } = govde;
 
   if (typeof kalemId !== 'number') {
     return NextResponse.json({ error: 'geçersiz veri' }, { status: 400 });
@@ -67,13 +70,15 @@ export async function POST(req: Request) {
       if (typeof birimFiyat !== 'number') {
         throw new Error('geçersiz fiyat');
       }
-      const fiyat = yarim ? birimFiyat / 2 : birimFiyat;
+      const p = istektenPorsiyon(govde);
+      const fiyat = porsiyonFiyat(birimFiyat, p);
       await tx.adisyonKalem.update({
         where: { id: kalemId },
         data: {
           birimFiyat: fiyat,
           adet: adetN,
-          yarim: !!yarim,
+          porsiyon: p,
+          yarim: yarimMi(p),
           ikram: !!ikram,
           not: typeof not === 'string' && not.trim() ? not.trim() : null,
         },

@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { db } from './db';
 import { kalanHesapla } from './hesap';
+import { kayittanPorsiyon } from './porsiyon';
 
 // Adisyon detayını kurmak için gereken ortak include (hem masa hem gel-al loader).
 const adisyonInclude = {
@@ -17,7 +18,7 @@ export type KalemDetay = {
   urunAd: string;
   birimFiyat: number;
   adet: number;
-  yarim: boolean;
+  porsiyon: number; // 0.5 yarım · 1 tam · 1.5 bir buçuk
   ikram: boolean; // ücretsiz — toplama girmez, ekranda/fişte görünür
   durum: string; // "acik" | "odendi"
   kaynakMasa: string | null;
@@ -68,7 +69,7 @@ function ortakDetay(a: AdisyonKayit | null) {
         urunAd: k.urunAd,
         birimFiyat: Number(k.birimFiyat),
         adet: k.adet,
-        yarim: k.yarim,
+        porsiyon: kayittanPorsiyon(k),
         ikram: k.ikram,
         durum: k.durum,
         kaynakMasa: k.kaynakMasa,

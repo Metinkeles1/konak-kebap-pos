@@ -3,6 +3,7 @@
 import React, { useMemo, useSyncExternalStore } from 'react';
 import type { AdisyonDetay, KalemDetay } from '@/lib/adisyon';
 import { ISTASYON_SIRA, ISTASYONLAR, istasyonBul, mutfagaGider } from '@/lib/mutfak';
+import { porsiyonEtiket } from '@/lib/porsiyon';
 
 // Mutfak (sipariş) fişi — 80mm termal yazıcı. Hesap fişinden AYRI: fiyat YOK,
 // sadece adet + ürün + pişirme tercihleri büyük puntoyla. Kalemler istasyona
@@ -39,7 +40,11 @@ function KalemSatiri({ k }: { k: KalemDetay }) {
           }}
         >
           {k.urunAd}
-          {k.yarim && <span style={{ fontWeight: 600, fontSize: '0.8em' }}> (YARIM)</span>}
+          {porsiyonEtiket(k.porsiyon) && (
+            <span style={{ fontWeight: 600, fontSize: '0.8em' }}>
+              {' '}({porsiyonEtiket(k.porsiyon)?.toLocaleUpperCase('tr')})
+            </span>
+          )}
         </span>
       </div>
       {notlar.map((n, i) => (
