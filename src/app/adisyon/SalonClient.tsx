@@ -490,8 +490,8 @@ export function SalonClient({ initial }: { initial: SalonOzet | null }) {
   const masaTikla = useCallback(
     (m: MasaOzet) => {
       if (m.tip !== 'masa') return;
-      // Boş masa burada açılmaz; adisyon ilk ürün eklenince oluşur (detayda
-      // ensureAdisyon). Böylece "ürün eklemeden masa dolu görünmesi" engellenir.
+      // Boş masa burada açılmaz; adisyon ilk ürün eklenince oluşur (/api/kalem
+      // aynı transaction'da açar). Böylece "ürün eklemeden masa dolu görünmesi" engellenir.
       setBekleyenId(m.id);
       router.push(`/adisyon/masa/${m.id}`);
     },

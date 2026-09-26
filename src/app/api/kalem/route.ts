@@ -1,16 +1,22 @@
 import { NextResponse } from 'next/server';
 import { db } from '@/lib/db';
+import { masaAdisyonuAc } from '@/lib/masa-adisyon';
+import { olcumBaslat } from '@/lib/olcum';
 import { toplamYenidenHesapla } from '@/lib/hesap';
 import { tetikle } from '@/lib/pusher-server';
 import { SALON_KANAL, OLAY_MASA, MUTFAK_KANAL, OLAY_MUTFAK } from '@/lib/realtime';
 
 // Adisyona kalem ekle. Yarım porsiyon = yarım fiyat (SETUP §8).
+// adisyonId yoksa masaId ile gelinir: boş masanın İLK ürünü adisyonu AYNI
+// transaction'da açar → istemci önce adisyon açmayı bekleyip sonra kalem
+// göndermez (iki ardışık ağ turu yerine tek tur).
 export async function POST(req: Request) {
-  const { adisyonId, urunId, urunAd, birimFiyat, adet, yarim, not } =
+  const olcum = olcumBaslat('POST /api/kalem');
+  const { adisyonId: gelenAdisyonId, masaId, urunId, urunAd, birimFiyat, adet, yarim, not } =
     await req.json();
 
   if (
-    typeof adisyonId !== 'number' ||
+    (typeof gelenAdisyonId !== 'number' && typeof masaId !== 'number') ||
     typeof urunId !== 'string' ||
     typeof urunAd !== 'string' ||
     typeof birimFiyat !== 'number'
@@ -24,6 +30,10 @@ export async function POST(req: Request) {
 
   // Eşzamanlılık: kalem ekle + toplam yeniden hesapla tek transaction (SETUP §8B)
   const sonuc = await db.$transaction(async (tx) => {
+    const adisyonId =
+      typeof gelenAdisyonId === 'number'
+        ? gelenAdisyonId
+        : (await masaAdisyonuAc(tx, masaId)).id;
     const adisyon = await tx.adisyon.findUnique({
       where: { id: adisyonId },
       select: { masaId: true, durum: true },
@@ -81,12 +91,19 @@ export async function POST(req: Request) {
     // toplam + etkin indirim ₺'yi birlikte yeniden hesapla (yüzde indirimli
     // masada ürün eklenince indirim de kaymalı — diğer route'larla aynı yol).
     await toplamYenidenHesapla(tx, adisyonId);
-    return { masaId: adisyon.masaId, kalemId };
+    return { masaId: adisyon.masaId, adisyonId, kalemId };
   });
+  olcum.adim('db');
 
+  // tetikle cevabı bekletmez (after ile cevaptan sonra yayınlar).
   await tetikle(SALON_KANAL, OLAY_MASA, { masaId: sonuc.masaId });
   await tetikle(MUTFAK_KANAL, OLAY_MUTFAK, {}); // yeni/ek ürün mutfak ekranına düşsün
   // kalemId: istemci optimistik satırın geçici id'sini gerçek id ile değiştirir,
   // böylece yeni eklenen kalem refresh beklemeden düzenlenebilir/silinebilir olur.
-  return NextResponse.json({ ok: true, kalemId: sonuc.kalemId });
+  // adisyonId: ilk üründe açılan adisyonu istemci öğrenir (sonraki istekler onu kullanır).
+  olcum.logla();
+  return NextResponse.json(
+    { ok: true, adisyonId: sonuc.adisyonId, kalemId: sonuc.kalemId },
+    { headers: { 'Server-Timing': olcum.baslik() } }
+  );
 }

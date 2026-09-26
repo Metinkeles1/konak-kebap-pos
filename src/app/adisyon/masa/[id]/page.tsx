@@ -1,6 +1,7 @@
 import { notFound } from 'next/navigation';
 import { getAdisyonDetay } from '@/lib/adisyon';
 import { getMenu, grupla } from '@/lib/menu';
+import { olcumBaslat } from '@/lib/olcum';
 import { AdisyonClient } from './AdisyonClient';
 
 export const dynamic = 'force-dynamic';
@@ -14,10 +15,14 @@ export default async function MasaPage({
   const masaId = Number(id);
   if (!Number.isFinite(masaId)) notFound();
 
+  // Masa açılış süresi teşhisi → Vercel loglarında "[süre] masa/<id> ..." satırı.
+  const olcum = olcumBaslat(`masa/${masaId}`);
   const [detay, urunler] = await Promise.all([
     getAdisyonDetay(masaId),
     getMenu(),
   ]);
+  olcum.adim('db');
+  olcum.logla();
   if (!detay) notFound();
 
   return <AdisyonClient detay={detay} gruplar={grupla(urunler)} />;

@@ -274,6 +274,26 @@ export function AdisyonClient({
   // -Date.now() yerine sayaç: aynı milisaniyede iki ürün eklense de çakışmaz.
   const geciciIdRef = useRef(-1);
 
+  // Geçici id → sunucunun verdiği gerçek id. Geçici id yerel state'te HİÇ
+  // değiştirilmez: değişseydi React satırı (key) yeniden kurar, görsel yeniden
+  // yüklenir ve satır "kaydedilince canlanır" gibi titrerdi. Bunun yerine id
+  // yalnızca AĞA GİDERKEN çözülür. Tüm kalem yazımları tek FIFO kuyrukta
+  // olduğundan, geçici satıra ait düzenle/sil/öde işi kuyrukta sırası gelince
+  // onu oluşturan ekleme çoktan bitmiş ve eşleme yazılmış olur → kaydı süren
+  // satır da beklemeden düzenlenebilir/silinebilir/seçilebilir.
+  const gercekIdRef = useRef(new Map<number, number>());
+  // Ağa gönderilecek id. null = geçici satırın eklemesi başarısız oldu (banner
+  // zaten gösterildi) → bağımlı istek gönderilmez.
+  const idCoz = useCallback(
+    (id: number): number | null => (id > 0 ? id : gercekIdRef.current.get(id) ?? null),
+    []
+  );
+  // Toplu id çözümü (ödeme / kalem taşıma). Kuyruk boşaldıktan SONRA çağrılır.
+  const gercekIdler = useCallback(
+    (ids: number[]) => ids.map(idCoz).filter((id): id is number => id != null),
+    [idCoz]
+  );
+
   // Optimistik toplam / KALAN (anında güncellensin). İkram toplama girmez;
   // indirim toplamdan düşer (yüzdeyse optimistik toplam üstünden anlık kayar).
   const optToplam = optimistikKalemler
@@ -342,6 +362,18 @@ export function AdisyonClient({
     optEkstraOdenen,
   ]);
 
+  // Taşı/Birleştir hedef masaları: modal açılırken çekilir (masa açılışının
+  // kritik yolunda değil). Her açılışta TAZE çekilir — masaların doluluğu bu
+  // arada değişmiş olabilir; varsa önceki liste yenisi gelene dek gösterilir.
+  const [hedefMasalar, setHedefMasalar] = useState<HedefMasa[] | null>(null);
+  const hedefleriYukle = useCallback(() => {
+    if (detay.masaId == null) return; // gel-al → masa işlemi yok
+    void fetch(`/api/masa/hedefler?haric=${detay.masaId}`)
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+      .then((j: { masalar: HedefMasa[] }) => setHedefMasalar(j.masalar))
+      .catch(() => setHata('Masa listesi yüklenemedi'));
+  }, [detay.masaId]);
+
   // Kalemleri kaynakMasa'ya göre grupla (kendi + birleştirmeden gelenler)
   const { kendi, ekGruplar } = useMemo(() => {
     const kendi: KalemDetay[] = [];
@@ -373,19 +405,6 @@ export function AdisyonClient({
       return n;
     });
   }
-
-  const ensureAdisyon = useCallback(async (): Promise<number> => {
-    if (adisyonIdRef.current) return adisyonIdRef.current;
-    const res = await fetch('/api/adisyon/ac', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ masaId: detay.masaId }),
-    });
-    const j = await res.json();
-    adisyonIdRef.current = j.adisyonId;
-    setAdisyonId(j.adisyonId);
-    return j.adisyonId as number;
-  }, [detay.masaId]);
 
   // TÜM kalem mutasyonlarını (ekle/güncelle/sil) tek bir FIFO kuyruğa alır.
   // Neden: sunucu sade satırı "adet + 1" ile atomik birleştirir; istekler
@@ -459,14 +478,16 @@ export function AdisyonClient({
 
     // Kayıt ARKA PLANDA, sırayla: her zaman create — sunucu aynı sade satırı
     // bulup adedini ATOMİK artırır. Başarısızsa banner uyarır (refresh YOK).
+    // Açık adisyon yoksa (boş masa / sunucuda kapanmış) masaId gönderilir;
+    // sunucu adisyonu AYNI transaction'da açar → ilk ürün de tek ağ turu.
     kuyrukla(async () => {
       try {
-        const aid = await ensureAdisyon();
+        const aid = adisyonIdRef.current;
         const res = await fetch('/api/kalem', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({
-            adisyonId: aid,
+            ...(aid ? { adisyonId: aid } : { masaId: detay.masaId }),
             urunId: urun.id,
             urunAd: urun.name,
             birimFiyat: urun.price,
@@ -476,20 +497,25 @@ export function AdisyonClient({
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const j = await res.json().catch(() => ({}));
-        // Gerçek id gelince geçici id'yi değiştir → kalem hemen düzenlenebilir/silinebilir.
+        if (typeof j?.adisyonId === 'number' && adisyonIdRef.current !== j.adisyonId) {
+          adisyonIdRef.current = j.adisyonId;
+          setAdisyonId(j.adisyonId);
+        }
+        // Geçici → gerçek id eşlemesi (yerel satır id'si DEĞİŞMEZ, bkz. gercekIdRef).
         if (!mevcut && typeof j?.kalemId === 'number') {
-          optimistikUygula({ tip: 'guncelle', id: geciciId, veri: { id: j.kalemId } });
+          gercekIdRef.current.set(geciciId, j.kalemId);
         }
       } catch {
         kayitBasarisiz();
       }
     });
-  }, [ensureAdisyon, kuyrukla, optimistikUygula, kayitBasarisiz]);
+  }, [detay.masaId, kuyrukla, optimistikUygula, kayitBasarisiz]);
 
-  // Sepet kalemine dokun → o kalemi düzenle (adet / yarım / not). Optimistik
-  // satır (id<0, henüz kaydedilmemiş) ve ödenmiş kalem düzenlenemez.
+  // Sepet kalemine dokun → o kalemi düzenle (adet / yarım / not). Ödenmiş kalem
+  // düzenlenemez. Kaydı süren (geçici id'li) satır da düzenlenir: istek kuyrukta
+  // eklemeden SONRA gider ve id'yi o an çözer (idCoz).
   function duzenleAc(k: KalemDetay) {
-    if (k.durum !== 'acik' || k.id < 0) return;
+    if (k.durum !== 'acik') return;
     setDuzenle(k);
     setPAdet(k.adet);
     setPYarim(k.yarim);
@@ -519,11 +545,13 @@ export function AdisyonClient({
     // sunucu adedi tekrar artırıp bu düşürmeyi ezer ("4'e düşüremiyorum").
     kuyrukla(async () => {
       try {
+        const kalemId = idCoz(k.id);
+        if (kalemId == null) return; // eklemesi başarısız → banner zaten açık
         const r = await fetch('/api/kalem/guncelle', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({
-            kalemId: k.id,
+            kalemId,
             birimFiyat: baz,
             adet: pAdet,
             yarim: pYarim,
@@ -536,7 +564,7 @@ export function AdisyonClient({
         if ((await r.json().catch(() => ({})))?.kapandi) {
           // Adisyon (boşaldığı/sıfırlandığı için) sunucuda kapandı: kullanıcıyı
           // SALONA ATMA — kendisi "← Salon"a basana dek ekranda kalsın. Yeni ürün
-          // eklenirse ensureAdisyon taze adisyon açsın diye id'yi sıfırla.
+          // eklenirse sunucu (masaId ile) taze adisyon açsın diye id'yi sıfırla.
           setAdisyonId(null);
           adisyonIdRef.current = null;
         }
@@ -572,7 +600,7 @@ export function AdisyonClient({
         if ((await r.json().catch(() => ({})))?.kapandi) {
           // Adisyon (boşaldığı/sıfırlandığı için) sunucuda kapandı: kullanıcıyı
           // SALONA ATMA — kendisi "← Salon"a basana dek ekranda kalsın. Yeni ürün
-          // eklenirse ensureAdisyon taze adisyon açsın diye id'yi sıfırla.
+          // eklenirse sunucu (masaId ile) taze adisyon açsın diye id'yi sıfırla.
           setAdisyonId(null);
           adisyonIdRef.current = null;
         }
@@ -583,9 +611,9 @@ export function AdisyonClient({
   }
 
   // Kalemi sil (sepet satırındaki × ve düzenleme popover'ı bunu kullanır).
-  // Optimistik (id<0, henüz kaydedilmemiş) ve ödenmiş kalem silinemez.
+  // Ödenmiş kalem silinemez; kaydı süren satır silinebilir (id kuyrukta çözülür).
   function kalemSil(k: KalemDetay) {
-    if (k.durum !== 'acik' || k.id < 0) return;
+    if (k.durum !== 'acik') return;
     setHata(null);
     // Local'den ANINDA kalk + İptaller listesine düş.
     optimistikUygula({ tip: 'sil', id: k.id });
@@ -599,16 +627,18 @@ export function AdisyonClient({
     // Kuyruğa al: uçuştaki eklemelerle yarışmasın (sıra korunsun).
     kuyrukla(async () => {
       try {
+        const kalemId = idCoz(k.id);
+        if (kalemId == null) return; // eklemesi başarısız → banner zaten açık
         const r = await fetch('/api/kalem/guncelle', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ kalemId: k.id, sil: true }),
+          body: JSON.stringify({ kalemId, sil: true }),
         });
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
         if ((await r.json().catch(() => ({})))?.kapandi) {
           // Adisyon (boşaldığı/sıfırlandığı için) sunucuda kapandı: kullanıcıyı
           // SALONA ATMA — kendisi "← Salon"a basana dek ekranda kalsın. Yeni ürün
-          // eklenirse ensureAdisyon taze adisyon açsın diye id'yi sıfırla.
+          // eklenirse sunucu (masaId ile) taze adisyon açsın diye id'yi sıfırla.
           setAdisyonId(null);
           adisyonIdRef.current = null;
         }
@@ -643,9 +673,11 @@ export function AdisyonClient({
   }
 
   // Ortak POST + sonrası
+  // body fonksiyon olabilir: kuyruk boşaldıktan SONRA değerlendirilir (geçici
+  // kalem id'leri ancak o an gerçek id'ye çözülebilir).
   async function api(
     path: string,
-    body: unknown,
+    body: object | (() => object),
     sonra: (j: { kapandi?: boolean; hedefMasaId?: number }) => void
   ) {
     setIslem(true);
@@ -660,7 +692,7 @@ export function AdisyonClient({
       const res = await fetch(path, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(body),
+        body: JSON.stringify(typeof body === 'function' ? body() : body),
       });
       const j = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -681,7 +713,7 @@ export function AdisyonClient({
   // geri alınır, KALAN eski haline döner).
   function odemeIste(
     path: string,
-    body: object,
+    body: object | (() => object), // fonksiyonsa kuyruk boşaldıktan sonra değerlendirilir
     optimistik: () => void,
     hepKapanir = false
   ) {
@@ -702,7 +734,7 @@ export function AdisyonClient({
         const res = await fetch(path, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify(body),
+          body: JSON.stringify(typeof body === 'function' ? body() : body),
         });
         const j = await res.json().catch(() => ({}));
         if (!res.ok) {
@@ -732,7 +764,8 @@ export function AdisyonClient({
   const odeKalem = () => {
     if (!adisyonId || secili.size === 0) return;
     const ids = [...secili];
-    odemeIste('/api/odeme/kalem', { adisyonId, kalemIds: ids, arac, aracDetay }, () =>
+    // kalemIds kuyruk boşalınca çözülür (seçimde kaydı süren satır olabilir).
+    odemeIste('/api/odeme/kalem', () => ({ adisyonId, kalemIds: gercekIdler(ids), arac, aracDetay }), () =>
       ids.forEach((id) =>
         optimistikUygula({ tip: 'guncelle', id, veri: { durum: 'odendi' } })
       )
@@ -773,10 +806,13 @@ export function AdisyonClient({
       () => router.refresh()
     );
 
-  const kalemTasi = (hedefMasaId: number) =>
-    api('/api/kalem/tasi', { kalemIds: [...secili], hedefMasaId }, () =>
+  const kalemTasi = (hedefMasaId: number) => {
+    const ids = [...secili];
+    // kalemIds kuyruk boşalınca çözülür (seçimde kaydı süren satır olabilir).
+    return api('/api/kalem/tasi', () => ({ kalemIds: gercekIdler(ids), hedefMasaId }), () =>
       router.refresh()
     );
+  };
 
   const pay = kisiSayisi > 0 ? optToplam / kisiSayisi : 0;
 
@@ -999,7 +1035,10 @@ export function AdisyonClient({
             {/* Kalem taşıma masa hedefi gerektirir — gel-al'da yok */}
             {detay.tip !== 'gelal' && (
               <button
-                onClick={() => setModal('kalemTasi')}
+                onClick={() => {
+                  hedefleriYukle();
+                  setModal('kalemTasi');
+                }}
                 disabled={islem}
                 className="flex items-center gap-1.5 rounded-lg border border-slate-600 px-3 py-1.5 text-slate-200 transition-colors hover:bg-slate-700 disabled:opacity-50"
               >
@@ -1159,6 +1198,7 @@ export function AdisyonClient({
                     <button
                       onClick={() => {
                         setHata(null);
+                        hedefleriYukle();
                         setModal('masa');
                       }}
                       disabled={islem}
@@ -1273,16 +1313,16 @@ export function AdisyonClient({
         <ModalKabuk baslik="Masa İşlemleri" onClose={() => setModal(null)}>
           <Bolum baslik="Boş masaya taşı">
             <MasaListesi
-              masalar={detay.hedefMasalar.filter((m) => m.durum === 'bos')}
+              masalar={hedefMasalar?.filter((m) => m.durum === 'bos') ?? null}
               onSec={(m) => masaTasi(m.id)}
               bos="Boş masa yok"
             />
           </Bolum>
           <Bolum baslik="Başka masayı buraya kat (birleştir)">
             <MasaListesi
-              masalar={detay.hedefMasalar.filter(
-                (m) => m.durum === 'dolu' && m.adisyonId
-              )}
+              masalar={
+                hedefMasalar?.filter((m) => m.durum === 'dolu' && m.adisyonId) ?? null
+              }
               onSec={(m) => m.adisyonId && birlestir(m.adisyonId)}
               bos="Dolu masa yok"
             />
@@ -1300,7 +1340,7 @@ export function AdisyonClient({
             Hedef masa seç (dolu masaya eklenir, boş masada yeni adisyon açılır):
           </p>
           <MasaListesi
-            masalar={detay.hedefMasalar}
+            masalar={hedefMasalar}
             onSec={(m) => kalemTasi(m.id)}
             bos="Masa yok"
             durumGoster
@@ -1609,10 +1649,8 @@ function KalemGrubu({
               <input
                 type="checkbox"
                 checked={secili.has(k.id)}
-                disabled={k.id < 0}
                 onChange={() => onToggle(k.id)}
-                title={k.id < 0 ? 'Kaydediliyor…' : undefined}
-                className="h-4 w-4 shrink-0 accent-emerald-500 disabled:opacity-40"
+                className="h-4 w-4 shrink-0 accent-emerald-500"
               />
             )}
             {/* Küçük ürün görseli */}
@@ -1742,11 +1780,14 @@ function MasaListesi({
   bos,
   durumGoster,
 }: {
-  masalar: HedefMasa[];
+  masalar: HedefMasa[] | null; // null = henüz yükleniyor
   onSec: (m: HedefMasa) => void;
   bos: string;
   durumGoster?: boolean;
 }) {
+  if (masalar === null) {
+    return <p className="px-1 py-2 text-sm text-slate-500">Masalar yükleniyor…</p>;
+  }
   if (masalar.length === 0) {
     return <p className="px-1 py-2 text-sm text-slate-500">{bos}</p>;
   }

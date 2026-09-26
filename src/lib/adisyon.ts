@@ -56,11 +56,10 @@ export type AdisyonDetay = {
   tahsilatToplam: number;
   kismiOdeme: boolean;
   iptaller: IptalKaydi[]; // bu adisyonda iptal edilen kalemler
-  hedefMasalar: HedefMasa[]; // bu masa hariç tüm masalar (taşıma/birleştirme)
 };
 
 // Yüklenmiş bir adisyon kaydından (veya null) hesap/kalem/iptal alanlarını çıkarır.
-// masaId/masaAd/tip/hedefMasalar çağıran tarafça eklenir (masa vs gel-al farkı).
+// masaId/masaAd/tip çağıran tarafça eklenir (masa vs gel-al farkı).
 function ortakDetay(a: AdisyonKayit | null) {
   const kalemler: KalemDetay[] = a
     ? a.kalemler.map((k) => ({
@@ -119,44 +118,47 @@ function ortakDetay(a: AdisyonKayit | null) {
   };
 }
 
-// Masaya ait AÇIK adisyonu + kalemleri + diğer masaları getirir (salt-okunur).
+// Masaya ait AÇIK adisyonu + kalemleri getirir (salt-okunur). Masa açılışının
+// kritik yolu: yalnızca ekranın ilk çizimi için gereken veri çekilir.
 export async function getAdisyonDetay(masaId: number): Promise<AdisyonDetay | null> {
-  const [masa, digerMasalar] = await Promise.all([
-    db.masa.findUnique({
-      where: { id: masaId },
-      include: {
-        adisyonlar: { where: { durum: 'acik' }, include: adisyonInclude },
-      },
-    }),
-    db.masa.findMany({
-      where: { id: { not: masaId }, tip: 'masa' }, // kasa/mobilya taşıma hedefi olamaz
-      orderBy: [{ bolge: { sira: 'asc' } }, { id: 'asc' }],
-      include: {
-        bolge: { select: { ad: true } },
-        adisyonlar: { where: { durum: 'acik' }, select: { id: true } },
-      },
-    }),
-  ]);
-  if (!masa) return null;
-
-  const hedefMasalar: HedefMasa[] = digerMasalar.map((m) => {
-    const acik = m.adisyonlar[0] ?? null;
-    return {
-      id: m.id,
-      ad: m.ad,
-      bolgeAd: m.bolge.ad,
-      durum: (acik ? 'dolu' : 'bos') as 'bos' | 'dolu',
-      adisyonId: acik?.id ?? null,
-    };
+  const masa = await db.masa.findUnique({
+    where: { id: masaId },
+    include: {
+      adisyonlar: { where: { durum: 'acik' }, include: adisyonInclude },
+    },
   });
+  if (!masa) return null;
 
   return {
     masaId: masa.id,
     masaAd: masa.ad,
     tip: 'masa',
     ...ortakDetay(masa.adisyonlar[0] ?? null),
-    hedefMasalar,
   };
+}
+
+// Taşıma/birleştirme hedefleri: bu masa hariç tüm masalar + doluluk durumu.
+// Masa açılışında DEĞİL, Taşı/Birleştir modalı açılınca yüklenir
+// (/api/masa/hedefler) → her masa açılışı tüm salonu sorgulamaz.
+export async function getHedefMasalar(haricMasaId: number): Promise<HedefMasa[]> {
+  const masalar = await db.masa.findMany({
+    where: { id: { not: haricMasaId }, tip: 'masa' }, // kasa/mobilya taşıma hedefi olamaz
+    orderBy: [{ bolge: { sira: 'asc' } }, { id: 'asc' }],
+    include: {
+      bolge: { select: { ad: true } },
+      adisyonlar: { where: { durum: 'acik' }, select: { id: true } },
+    },
+  });
+  return masalar.map((m) => {
+    const acik = m.adisyonlar[0] ?? null;
+    return {
+      id: m.id,
+      ad: m.ad,
+      bolgeAd: m.bolge.ad,
+      durum: acik ? 'dolu' : 'bos',
+      adisyonId: acik?.id ?? null,
+    };
+  });
 }
 
 // Gel-al (paket) adisyonunu id ile getirir — masa yok, etiket başlık olur.
@@ -172,6 +174,5 @@ export async function getAdisyonById(adisyonId: number): Promise<AdisyonDetay | 
     masaAd: a.etiket ?? 'Gel-Al',
     tip: 'gelal',
     ...ortakDetay(a),
-    hedefMasalar: [], // gel-al'da masa taşı/birleştir yok
   };
 }

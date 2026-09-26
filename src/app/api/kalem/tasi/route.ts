@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { db } from '@/lib/db';
+import { masaAdisyonuAc } from '@/lib/masa-adisyon';
 import { toplamYenidenHesapla } from '@/lib/hesap';
 import { tetikle } from '@/lib/pusher-server';
 import { OLAY_MASA, SALON_KANAL } from '@/lib/realtime';
@@ -25,20 +26,9 @@ export async function POST(req: Request) {
     if (kalemler.length === 0) throw new Error('Kalem bulunamadı');
     const kaynakAdisyonIds = [...new Set(kalemler.map((k) => k.adisyonId))];
 
-    // Hedef açık adisyon (yoksa aç). /api/adisyon/ac ile AYNI masa kilidi → aynı
-    // masada eşzamanlı "aç" + "kalem taşı" iki açık adisyon oluşturamaz.
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(${hedefMasaId}::bigint)`;
-    let hedef = await tx.adisyon.findFirst({
-      where: { masaId: hedefMasaId, durum: 'acik' },
-      select: { id: true },
-    });
-    if (!hedef) {
-      hedef = await tx.adisyon.create({
-        data: { masaId: hedefMasaId },
-        select: { id: true },
-      });
-      await tx.masa.update({ where: { id: hedefMasaId }, data: { durum: 'dolu' } });
-    }
+    // Hedef açık adisyon (yoksa aç) — ilk-ürün eklemesiyle AYNI masa kilidi →
+    // aynı masada eşzamanlı "ilk ürün" + "kalem taşı" iki açık adisyon oluşturamaz.
+    const hedef = await masaAdisyonuAc(tx, hedefMasaId);
     if (kaynakAdisyonIds.includes(hedef.id)) {
       throw new Error('Kalemler zaten bu masada');
     }
