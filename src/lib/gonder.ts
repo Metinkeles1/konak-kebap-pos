@@ -217,6 +217,6 @@ export async function fisIlet(h: FisHazirlik): Promise<Yazdirma> {
   if (!geriAlindi) return { durum: 'basildi', basilan: [] };
   return {
     durum: 'hata',
-    hata: 'Fiş yazıcıya iletilemedi — internet bağlantısını kontrol edip tekrar Gönder\'e bas.',
+    hata: 'Fiş yazıcıya iletilemedi — internet bağlantısını kontrol edip tekrar Kaydet\'e bas.',
   };
 }

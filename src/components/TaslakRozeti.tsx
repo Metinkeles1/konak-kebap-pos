@@ -19,13 +19,13 @@ export function TaslakRozeti({ anahtar, now }: { anahtar: string; now: number })
 
   if (t.durum === 'hata') {
     sinif = 'bg-rose-600 text-white animate-nabiz';
-    icerik = <>⚠ {t.giden || adet ? 'Gönderilemedi' : 'Kontrol et'}</>;
+    icerik = <>⚠ {t.giden || adet ? 'Kaydedilemedi' : 'Kontrol et'}</>;
   } else if (t.durum === 'gonderiliyor') {
     sinif = 'bg-orange-500 text-white';
     icerik = (
       <>
         <span className="h-2.5 w-2.5 animate-spin rounded-full border-[1.5px] border-white border-t-transparent" />
-        Gönderiliyor
+        Kaydediliyor
       </>
     );
   } else if (adet > 0) {
@@ -35,7 +35,7 @@ export function TaslakRozeti({ anahtar, now }: { anahtar: string; now: number })
     icerik = (
       <>
         ✏️ {adet}
-        {unutuldu && <span className="font-semibold"> · gönder!</span>}
+        {unutuldu && <span className="font-semibold"> · kaydet!</span>}
       </>
     );
   } else if (uzakAktif(uzak, now)) {

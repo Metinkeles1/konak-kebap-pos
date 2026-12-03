@@ -460,7 +460,7 @@ export function AdisyonClient({
   function duzenleAc(k: KalemDetay) {
     if (k.durum !== 'acik') return;
     if (kilitliTaslak.has(k.id)) {
-      setHata('Bu ürün şu an gönderiliyor — bitince düzenleyebilirsin.');
+      setHata('Bu ürün şu an kaydediliyor — bitince düzenleyebilirsin.');
       return;
     }
     setDuzenle(k);
@@ -486,7 +486,7 @@ export function AdisyonClient({
     // Taslak satır: yalnız cihazda değişir (mutfağa henüz gitmedi → fiş/iptal yok).
     if (k.id < 0) {
       if (!taslakGuncelle(taslakAnahtari, k.id, { adet: pAdet, porsiyon: pPorsiyon, ikram: pIkram, not })) {
-        setHata('Bu ürün şu an gönderiliyor — bitince düzenleyebilirsin.');
+        setHata('Bu ürün şu an kaydediliyor — bitince düzenleyebilirsin.');
       }
       return;
     }
@@ -594,7 +594,7 @@ export function AdisyonClient({
     setHata(null);
     if (k.id < 0) {
       if (!taslakSil(taslakAnahtari, k.id)) {
-        setHata('Bu ürün şu an gönderiliyor — bitince silebilirsin.');
+        setHata('Bu ürün şu an kaydediliyor — bitince silebilirsin.');
       }
       return;
     }
@@ -849,8 +849,8 @@ export function AdisyonClient({
     if (y?.durum === 'basildi') {
       setSonGonderim(
         y.basilan.length
-          ? y.basilan.map((x) => `🖨 ${x.istasyon}: ${x.adet} ürün`).join(' · ')
-          : 'Gönderildi'
+          ? `Kaydedildi · ${y.basilan.map((x) => `🖨 ${x.istasyon}: ${x.adet} ürün`).join(' · ')}`
+          : 'Kaydedildi'
       );
     } else if (y?.durum !== 'hata') {
       setSonGonderim('Kaydedildi');
@@ -924,7 +924,7 @@ export function AdisyonClient({
             disabled={islem}
             className="rounded-lg border border-slate-700 px-3 py-1.5 text-sm text-slate-300 hover:bg-slate-800 disabled:opacity-50"
           >
-            {bekleyen.adet > 0 ? '← Gönder ve çık' : '← Salon'}
+            {bekleyen.adet > 0 ? '← Kaydet ve çık' : '← Salon'}
           </button>
           <div className="flex items-baseline gap-2">
             <span className="text-lg font-bold">{detay.masaAd}</span>
@@ -977,15 +977,15 @@ export function AdisyonClient({
             {gonderiliyor ? (
               <>
                 <span className="h-4 w-4 animate-spin rounded-full border-2 border-white/80 border-t-transparent" />
-                Gönderiliyor…
+                Kaydediliyor…
               </>
             ) : (
               <>
                 <span className="text-lg leading-none">{gonderHata ? '↻' : '➤'}</span>
-                {gonderHata ? 'Tekrar Gönder' : 'Gönder'}
+                {gonderHata ? 'Tekrar Kaydet' : 'Kaydet'}
                 {bekleyen.istasyonlar.length > 0 && (
                   <span className="text-sm font-semibold text-orange-100">
-                    · 🖨 {bekleyen.istasyonlar.join(' + ')}
+                    + 🖨 {bekleyen.istasyonlar.join(' + ')}
                   </span>
                 )}
                 {bekleyen.adet > 0 && (
@@ -999,7 +999,7 @@ export function AdisyonClient({
         ) : (
           sonGonderim && (
             <div className="shrink-0 border-t border-emerald-500/30 bg-emerald-500/10 px-4 py-1.5 text-center text-xs font-semibold text-emerald-300">
-              ✓ Gönderildi — {sonGonderim}
+              ✓ {sonGonderim}
             </div>
           )
         )}
@@ -1099,8 +1099,8 @@ export function AdisyonClient({
               {taslakKalemler.length > 0 && (
                 <div className="rounded-xl border border-dashed border-orange-400/50 bg-orange-500/5 p-1">
                   <div className="flex items-center justify-between px-2 pb-1 pt-0.5 text-[11px] font-semibold uppercase tracking-wide text-orange-300">
-                    <span>🕓 Gönderilmedi · {bekleyen.taslakAdet} ürün</span>
-                    {gonderiliyor && <span className="normal-case">gönderiliyor…</span>}
+                    <span>🕓 Kaydedilmedi · {bekleyen.taslakAdet} ürün</span>
+                    {gonderiliyor && <span className="normal-case">kaydediliyor…</span>}
                   </div>
                   <KalemGrubu
                     kalemler={taslakKalemler}
@@ -1904,7 +1904,7 @@ function KalemGrubu({
               {k.ikram ? '₺0' : para(k.birimFiyat * k.adet)}
             </span>
             {ucuyor ? (
-              <span className="flex h-7 w-7 shrink-0 items-center justify-center" title="Gönderiliyor">
+              <span className="flex h-7 w-7 shrink-0 items-center justify-center" title="Kaydediliyor">
                 <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-orange-300 border-t-transparent" />
               </span>
             ) : !odendi && (

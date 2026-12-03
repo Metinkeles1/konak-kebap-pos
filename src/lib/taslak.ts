@@ -115,7 +115,7 @@ function depodanOku(): Map<string, MasaTaslak> {
         hedef: v.hedef ?? { masaId: null, adisyonId: null },
         // Yarıda kalmış parti: otomatik tekrar denenecek (bkz. bekleyenleriDene).
         durum: giden ? 'hata' : 'hazir',
-        hata: giden ? 'Gönderim yarıda kaldı — tekrar deneniyor…' : null,
+        hata: giden ? 'Kayıt yarıda kaldı — tekrar deneniyor…' : null,
       });
       for (const x of kalemler) sonTid = Math.min(sonTid, x.tid);
     }
@@ -321,7 +321,7 @@ async function istekAt(govde: object): Promise<IstekSonucu> {
       const j = (await r.json().catch(() => null)) as (GonderCevap & { error?: string }) | null;
       if (r.ok && j?.ok) return { ok: true, veri: j };
       if (r.status >= 400 && r.status < 500 && r.status !== 408 && r.status !== 429) {
-        return { ok: false, hata: j?.error ?? `Gönderilemedi (HTTP ${r.status})`, kalici: true };
+        return { ok: false, hata: j?.error ?? `Kaydedilemedi (HTTP ${r.status})`, kalici: true };
       }
       sonHata = j?.error ?? `Sunucu hatası (HTTP ${r.status}) — tekrar denenecek.`;
     } catch {
