@@ -17,14 +17,12 @@ export type MutfakKalem = {
   urunAd: string;
   adet: number;
   istasyon: string; // istasyon anahtarı: "izgara" | "firin" | "ocak"
-  durum: string; // mutfakDurum: "bekliyor" | "hazir"
   porsiyon: number;
   ikram: boolean;
   cipler: string[]; // tanınan tercihler (Acılı, Orta, Soğansız…)
   ozelNot: string | null; // serbest/özel not (alerji vb.) — uyarı bandı
   ek: boolean; // sonradan eklendi mi
-  zaman: string; // ISO
-  hazirZaman: string | null; // "hazir" olduğu an (soğuma sayacı) — ISO veya null
+  zaman: string; // ISO — ekrandan düşme süresi (istasyon ekranDk) buradan sayılır
 };
 
 export type MutfakSiparis = {
@@ -53,7 +51,8 @@ export async function getMutfakSiparisleri(): Promise<MutfakSiparis[]> {
 
   const sonuc: MutfakSiparis[] = [];
   for (const a of adisyonlar) {
-    // Bu adisyonun mutfağa giden, henüz alınmamış kalemleri.
+    // Bu adisyonun mutfağa giden kalemleri. (mutfakDurum="alindi" eski, elle
+    // işaretlemeli sürümden kalma kayıtlardır — gösterilmez.)
     const ham = a.kalemler.filter((k) => {
       const kat = katMap.get(k.urunId);
       return mutfagaGider(kat) && k.mutfakDurum !== 'alindi';
@@ -72,14 +71,12 @@ export async function getMutfakSiparisleri(): Promise<MutfakSiparis[]> {
         urunAd: k.urunAd,
         adet: k.adet,
         istasyon: ist?.key ?? 'ocak',
-        durum: k.mutfakDurum,
         porsiyon: kayittanPorsiyon(k),
         ikram: k.ikram,
         cipler,
         ozelNot: ozel,
         ek: k.zaman.getTime() - ilkZaman > EK_ESIK_MS,
         zaman: k.zaman.toISOString(),
-        hazirZaman: k.hazirZaman ? k.hazirZaman.toISOString() : null,
       };
     });
 

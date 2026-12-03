@@ -13,22 +13,19 @@ import {
   pusherClient,
 } from '@/lib/pusher-client';
 
-// Servis hedef süresi (dk): geçilince kart "geç" (kırmızı). 8 dk = uyarı (sarı).
-const SERVIS_DK = 15;
-const UYARI_DK = 8;
-// Hazır olup garson almayınca "soğuyor" uyarısı (dk).
-const HAZIR_ESIK_DK = 4;
+// Ekran PASİF: kimse "hazır/alındı" işaretlemez. Her kalem siparişe girdikten
+// sonra kendi istasyonunun süresi (ISTASYONLAR[*].ekranDk) kadar ekranda kalır,
+// sonra kendiliğinden "Ekrandan düşenler" listesine iner (kaybolmaz).
 const KIOSK_KEY = 'mutfak-kiosk-istasyon';
 const BUYUK_KEY = 'mutfak-buyuk-mod';
 
 type Baglanti = 'canli' | 'kopuk' | 'manuel';
-type Sira = 'bekleme' | 'servis';
 type Gorunum = 'masa' | 'sutun' | 'toplu';
 
-const IST_RENK: Record<string, { metin: string; nokta: string; rozet: string }> = {
-  izgara: { metin: 'text-orange-300', nokta: 'bg-orange-400', rozet: 'from-orange-500 to-red-600' },
-  firin: { metin: 'text-fuchsia-300', nokta: 'bg-fuchsia-400', rozet: 'from-fuchsia-500 to-purple-600' },
-  ocak: { metin: 'text-sky-300', nokta: 'bg-sky-400', rozet: 'from-sky-500 to-blue-600' },
+const IST_RENK: Record<string, { metin: string; nokta: string; rozet: string; bar: string }> = {
+  izgara: { metin: 'text-orange-300', nokta: 'bg-orange-400', rozet: 'from-orange-500 to-red-600', bar: 'bg-orange-400' },
+  firin: { metin: 'text-fuchsia-300', nokta: 'bg-fuchsia-400', rozet: 'from-fuchsia-500 to-purple-600', bar: 'bg-fuchsia-400' },
+  ocak: { metin: 'text-sky-300', nokta: 'bg-sky-400', rozet: 'from-sky-500 to-blue-600', bar: 'bg-sky-400' },
 };
 
 function cipRenk(t: string): string {
@@ -38,12 +35,24 @@ function cipRenk(t: string): string {
 }
 
 const dkHesap = (now: number, iso: string) => Math.floor((now - new Date(iso).getTime()) / 60000);
+const ekranDk = (istasyon: string) => ISTASYONLAR[istasyon]?.ekranDk ?? 20;
+// Kalem hâlâ ekranda mı (istasyon süresi dolmadı)?
+const ekranda = (k: MutfakKalem, now: number) => now - new Date(k.zaman).getTime() < ekranDk(k.istasyon) * 60000;
+const enEski = (ks: MutfakKalem[]) => ks.reduce((a, k) => (k.zaman < a ? k.zaman : a), ks[0].zaman);
 
-export function MutfakClient({ initial }: { initial: MutfakSiparis[] }) {
+// Ekrandan düşmüş kalemler (son listesi) — ne kadar geriye gösterilsin (dk).
+const DUSEN_PENCERE_DK = 90;
+
+export function MutfakClient({
+  initial,
+  urlIstasyon,
+}: {
+  initial: MutfakSiparis[];
+  urlIstasyon: string | null; // ?istasyon=firin → açılışta o istasyona kilitlen
+}) {
   const now = useNow(15000);
   const [siparisler, setSiparisler] = useState<MutfakSiparis[]>(initial);
   const [fIstasyon, setFIstasyon] = useState<string>('all');
-  const [sira, setSira] = useState<Sira>('bekleme');
   const [gorunum, setGorunum] = useState<Gorunum>('masa');
   const [kiosk, setKiosk] = useState<string | null>(null);
   const [buyuk, setBuyuk] = useState(false);
@@ -52,7 +61,9 @@ export function MutfakClient({ initial }: { initial: MutfakSiparis[] }) {
   const [bildirim, setBildirim] = useState<string | null>(null);
   const [iptalUyari, setIptalUyari] = useState<string | null>(null);
 
-  const gorulenRef = useRef<Set<number>>(new Set(initial.map((s) => s.adisyonId)));
+  // Yeni tespiti KALEM bazlı: açık masaya eklenen ek sipariş de zil çaldırır.
+  const gorulenKalemRef = useRef<Set<number>>(new Set(initial.flatMap((s) => s.kalemler.map((k) => k.id))));
+  const gorulenAdisyonRef = useRef<Set<number>>(new Set(initial.map((s) => s.adisyonId)));
   const ilkYuklemeRef = useRef(true);
 
   // --- ses ---
@@ -114,13 +125,14 @@ export function MutfakClient({ initial }: { initial: MutfakSiparis[] }) {
   // Kiosk + büyük mod tercihini localStorage'dan oku (mount sonrası — salon deseni).
   /* eslint-disable react-hooks/set-state-in-effect */
   useEffect(() => {
-    const k = localStorage.getItem(KIOSK_KEY);
+    const k = urlIstasyon ?? localStorage.getItem(KIOSK_KEY);
+    if (urlIstasyon) localStorage.setItem(KIOSK_KEY, urlIstasyon);
     if (k && ISTASYONLAR[k]) {
       setKiosk(k);
       setFIstasyon(k);
     }
     if (localStorage.getItem(BUYUK_KEY) === '1') setBuyuk(true);
-  }, []);
+  }, [urlIstasyon]);
   /* eslint-enable react-hooks/set-state-in-effect */
 
   const bildirimBeklet = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -141,6 +153,13 @@ export function MutfakClient({ initial }: { initial: MutfakSiparis[] }) {
     [calIkaz]
   );
 
+  // Zil/iptal uyarısı yalnız ilgili istasyona: fırın ekranı kebap siparişini
+  // duymaz. Pusher aboneliği her filtre değişiminde yeniden kurulmasın diye ref.
+  const fIstasyonRef = useRef(fIstasyon);
+  useEffect(() => {
+    fIstasyonRef.current = fIstasyon;
+  }, [fIstasyon]);
+
   // --- veri çekme + yeni sipariş tespiti ---
   const cekiyorRef = useRef(false);
   const refetch = useCallback(async () => {
@@ -151,11 +170,20 @@ export function MutfakClient({ initial }: { initial: MutfakSiparis[] }) {
       if (!r.ok) return;
       const j = (await r.json()) as { siparisler: MutfakSiparis[] };
       const gelen = j.siparisler ?? [];
-      const yeniGelenler = gelen.filter((s) => !gorulenRef.current.has(s.adisyonId));
+      const f = fIstasyonRef.current;
+      // Bu ekranı ilgilendiren yeni kalemi olan siparişler.
+      const yeniGelenler = gelen.filter((s) =>
+        s.kalemler.some((k) => !gorulenKalemRef.current.has(k.id) && (f === 'all' || k.istasyon === f))
+      );
       if (!ilkYuklemeRef.current && yeniGelenler.length > 0) {
         calYeni();
-        const ad = yeniGelenler[0].masaAd;
-        bildir(yeniGelenler.length > 1 ? `${yeniGelenler.length} yeni sipariş` : `Yeni sipariş — ${ad}`);
+        const s0 = yeniGelenler[0];
+        const ek = gorulenAdisyonRef.current.has(s0.adisyonId);
+        bildir(
+          yeniGelenler.length > 1
+            ? `${yeniGelenler.length} masadan yeni sipariş`
+            : `${ek ? 'Ek sipariş' : 'Yeni sipariş'} — ${s0.masaAd}`
+        );
         setYeniSet((prev) => {
           const n = new Set(prev);
           yeniGelenler.forEach((s) => n.add(s.adisyonId));
@@ -171,7 +199,10 @@ export function MutfakClient({ initial }: { initial: MutfakSiparis[] }) {
           }, 30000);
         });
       }
-      gelen.forEach((s) => gorulenRef.current.add(s.adisyonId));
+      gelen.forEach((s) => {
+        gorulenAdisyonRef.current.add(s.adisyonId);
+        s.kalemler.forEach((k) => gorulenKalemRef.current.add(k.id));
+      });
       ilkYuklemeRef.current = false;
       setSiparisler(gelen);
     } finally {
@@ -202,7 +233,9 @@ export function MutfakClient({ initial }: { initial: MutfakSiparis[] }) {
     durum();
     const ch = pc.subscribe(MUTFAK_KANAL);
     const onM = () => refetchGecikmeli();
-    const onIptal = (p: { masaAd?: string; urunAd?: string; adet?: number; tur?: string }) => {
+    const onIptal = (p: { istasyon?: string | null; masaAd?: string; urunAd?: string; adet?: number; tur?: string }) => {
+      const f = fIstasyonRef.current;
+      if (f !== 'all' && p?.istasyon && p.istasyon !== f) return;
       const ad = p?.masaAd ?? 'Masa';
       const urun = p?.urunAd ?? 'ürün';
       iptalUyar(
@@ -252,66 +285,13 @@ export function MutfakClient({ initial }: { initial: MutfakSiparis[] }) {
     };
   }, []);
 
-  // --- aksiyonlar ---
-  const durumGonder = useCallback(
-    async (kalemIds: number[], durum: string, hazirBildir: boolean, s: MutfakSiparis) => {
-      try {
-        await fetch('/api/mutfak/durum', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            kalemIds,
-            durum,
-            hazirBildir,
-            masaAd: s.masaAd,
-            adisyonId: s.adisyonId,
-          }),
-        });
-      } catch {
-        void refetch();
-      }
-    },
-    [refetch]
-  );
-
-  // Optimistik kalem durumu + soğuma zaman damgası.
-  const yerelKalem = (id: number, durum: string) => (k: MutfakKalem) =>
-    k.id === id
-      ? { ...k, durum, hazirZaman: durum === 'hazir' ? new Date().toISOString() : durum === 'bekliyor' ? null : k.hazirZaman }
-      : k;
-
-  const kalemCevir = (s: MutfakSiparis, kalem: MutfakKalem) => {
-    const yeni = kalem.durum === 'hazir' ? 'bekliyor' : 'hazir';
-    const hepHazir =
-      yeni === 'hazir' && s.kalemler.every((k) => (k.id === kalem.id ? true : k.durum === 'hazir'));
-    setSiparisler((prev) =>
-      prev.map((o) =>
-        o.adisyonId === s.adisyonId ? { ...o, kalemler: o.kalemler.map(yerelKalem(kalem.id, yeni)) } : o
-      )
-    );
-    if (hepHazir) bildir(`${s.masaAd} hazır — garsona bildirildi`);
-    void durumGonder([kalem.id], yeni, hepHazir, s);
-  };
-
-  const siparisHazir = (s: MutfakSiparis) => {
-    const zaman = new Date().toISOString();
-    setSiparisler((prev) =>
-      prev.map((o) =>
-        o.adisyonId === s.adisyonId
-          ? { ...o, kalemler: o.kalemler.map((k) => ({ ...k, durum: 'hazir', hazirZaman: k.hazirZaman ?? zaman })) }
-          : o
-      )
-    );
-    bildir(`${s.masaAd} hazır — garsona bildirildi`);
-    void durumGonder(s.kalemler.map((k) => k.id), 'hazir', true, s);
-  };
-
-  const siparisAlindi = (s: MutfakSiparis) => {
-    setSiparisler((prev) => prev.filter((o) => o.adisyonId !== s.adisyonId));
-    void durumGonder(s.kalemler.map((k) => k.id), 'alindi', false, s);
-  };
-
+  // Kilit adres çubuğuna da yazılır (?istasyon=firin) → tablete yer imi olarak
+  // eklenince her açılışta doğrudan o istasyon gelir.
   const kioskAyarla = (sta: string | null) => {
+    const url = new URL(window.location.href);
+    if (sta) url.searchParams.set('istasyon', sta);
+    else url.searchParams.delete('istasyon');
+    window.history.replaceState(null, '', url);
     if (sta) {
       localStorage.setItem(KIOSK_KEY, sta);
       setKiosk(sta);
@@ -337,61 +317,75 @@ export function MutfakClient({ initial }: { initial: MutfakSiparis[] }) {
     [fIstasyon]
   );
 
-  const siraliFiltre = useCallback(
-    (list: MutfakSiparis[]) => {
-      const c = [...list];
-      c.sort((a, b) =>
-        sira === 'bekleme'
-          ? dkHesap(now, b.acilis) - dkHesap(now, a.acilis)
-          : SERVIS_DK - dkHesap(now, a.acilis) - (SERVIS_DK - dkHesap(now, b.acilis))
-      );
-      return c;
-    },
-    [sira, now]
+  // Eski sipariş önce (ilk gelen ilk çıkar).
+  const sirala = useCallback(
+    (list: MutfakSiparis[]) => [...list].sort((a, b) => enEski(a.kalemler).localeCompare(enEski(b.kalemler))),
+    []
+  );
+
+  // Ekrandaki (süresi dolmamış) kalemler / düşenler — `now` 15 sn'de bir ilerler,
+  // kartlar refetch beklemeden kendiliğinden düşer.
+  const { aktif, dusen } = useMemo(() => {
+    const aktif: MutfakSiparis[] = [];
+    const dusen: MutfakSiparis[] = [];
+    for (const s of siparisler) {
+      const a = s.kalemler.filter((k) => ekranda(k, now));
+      const d = s.kalemler.filter((k) => !ekranda(k, now) && dkHesap(now, k.zaman) < DUSEN_PENCERE_DK);
+      if (a.length) aktif.push({ ...s, kalemler: a });
+      if (d.length) dusen.push({ ...s, kalemler: d });
+    }
+    return { aktif, dusen };
+  }, [siparisler, now]);
+
+  const filtrele = useCallback(
+    (list: MutfakSiparis[], st?: string) =>
+      list
+        .map((s) => ({
+          ...s,
+          kalemler: s.kalemler.filter((k) => (st ? k.istasyon === st : istasyonGecerli(k.istasyon))),
+        }))
+        .filter((s) => s.kalemler.length > 0),
+    [istasyonGecerli]
   );
 
   // Masa görünümü: istasyon filtreli sipariş kartları.
-  const gorunenSiparisler = useMemo(() => {
-    const list = siparisler
-      .map((s) => ({ ...s, kalemler: s.kalemler.filter((k) => istasyonGecerli(k.istasyon)) }))
-      .filter((s) => s.kalemler.length > 0);
-    return siraliFiltre(list);
-  }, [siparisler, istasyonGecerli, siraliFiltre]);
+  const gorunenSiparisler = useMemo(() => sirala(filtrele(aktif)), [aktif, filtrele, sirala]);
+
+  // Ekrandan düşenler: en yeni düşen üstte.
+  const gorunenDusen = useMemo(
+    () => filtrele(dusen).sort((a, b) => enEski(b.kalemler).localeCompare(enEski(a.kalemler))),
+    [dusen, filtrele]
+  );
 
   // Sütun görünümü: her istasyon ayrı kolon.
-  const sutunlar = useMemo(() => {
-    const aktif = ISTASYON_SIRA.filter((st) => istasyonGecerli(st));
-    return aktif.map((st) => ({
-      istasyon: ISTASYONLAR[st],
-      siparisler: siraliFiltre(
-        siparisler
-          .map((s) => ({ ...s, kalemler: s.kalemler.filter((k) => k.istasyon === st) }))
-          .filter((s) => s.kalemler.length > 0)
-      ),
-    }));
-  }, [siparisler, istasyonGecerli, siraliFiltre]);
+  const sutunlar = useMemo(
+    () =>
+      ISTASYON_SIRA.filter((st) => istasyonGecerli(st)).map((st) => ({
+        istasyon: ISTASYONLAR[st],
+        siparisler: sirala(filtrele(aktif, st)),
+      })),
+    [aktif, istasyonGecerli, filtrele, sirala]
+  );
 
   const ozet = useMemo(() => {
     const m = new Map<string, { istasyon: string; ad: string; adet: number }>();
-    for (const s of siparisler)
+    for (const s of gorunenSiparisler)
       for (const k of s.kalemler) {
-        if (k.durum === 'hazir' || !istasyonGecerli(k.istasyon)) continue;
         const key = k.istasyon + '|' + k.urunAd;
         const v = m.get(key) ?? { istasyon: k.istasyon, ad: k.urunAd, adet: 0 };
         v.adet += k.adet;
         m.set(key, v);
       }
     return [...m.values()].sort((a, b) => b.adet - a.adet);
-  }, [siparisler, istasyonGecerli]);
+  }, [gorunenSiparisler]);
 
   const topluListe = useMemo(() => {
     const m = new Map<
       string,
       { ad: string; istasyon: string; adet: number; cipler: Map<string, number>; masalar: string[] }
     >();
-    for (const s of siparisler)
+    for (const s of gorunenSiparisler)
       for (const k of s.kalemler) {
-        if (k.durum === 'hazir' || !istasyonGecerli(k.istasyon)) continue;
         const v =
           m.get(k.urunAd) ??
           { ad: k.urunAd, istasyon: k.istasyon, adet: 0, cipler: new Map<string, number>(), masalar: [] };
@@ -401,12 +395,33 @@ export function MutfakClient({ initial }: { initial: MutfakSiparis[] }) {
         m.set(k.urunAd, v);
       }
     return [...m.values()].sort((a, b) => b.adet - a.adet);
-  }, [siparisler, istasyonGecerli]);
+  }, [gorunenSiparisler]);
 
-  const acikSayi = siparisler.length;
+  // İstasyon başına ekrandaki ürün adedi — sekmelerde rozet; usta kendi yükünü
+  // ve diğer istasyonunkini tek bakışta görür.
+  const istasyonYuk = useMemo(() => {
+    const m: Record<string, number> = {};
+    for (const st of ISTASYON_SIRA) m[st] = 0;
+    for (const s of aktif) for (const k of s.kalemler) if (k.istasyon in m) m[k.istasyon] += k.adet;
+    return m;
+  }, [aktif]);
+
+  // Aynı masanın diğer istasyon(lar)daki ekrandaki ürünleri — fırın kartında
+  // "🔥 Izgara: 2× Adana" (lahmacun kebapla birlikte sıcak çıksın).
+  const digerIstasyon = useMemo(() => {
+    const m = new Map<number, Map<string, string[]>>();
+    for (const s of aktif) {
+      const ist = new Map<string, string[]>();
+      for (const k of s.kalemler) ist.set(k.istasyon, [...(ist.get(k.istasyon) ?? []), `${k.adet}× ${k.urunAd}`]);
+      m.set(s.adisyonId, ist);
+    }
+    return m;
+  }, [aktif]);
+
+  const acikSayi = gorunenSiparisler.length;
   // Kilitliyken tek istasyon var → "sütun" anlamsız; masa'ya düşür.
   const aktifGorunum: Gorunum = kiosk && gorunum === 'sutun' ? 'masa' : gorunum;
-  // Kilitli istasyonda bekleyen toplam ürün adedi (özet zaten istasyon filtreli).
+  // Görünür istasyon(lar)da ekrandaki toplam ürün adedi (özet zaten filtreli).
   const bekleyenAdet = ozet.reduce((a, o) => a + o.adet, 0);
 
   const pillCls = (sec: boolean) =>
@@ -448,7 +463,15 @@ export function MutfakClient({ initial }: { initial: MutfakSiparis[] }) {
                     baglanti === 'canli' ? 'mk-dot bg-emerald-400' : baglanti === 'kopuk' ? 'bg-rose-400' : 'bg-slate-500'
                   }`}
                 />
-                {acikSayi} masa · {bekleyenAdet} ürün bekliyor
+                {acikSayi} masa · {bekleyenAdet} ürün
+              </div>
+              {/* Diğer istasyonların yükü — fırıncı ızgaranın ne kadar dolu olduğunu görür */}
+              <div className="mt-1 flex flex-wrap gap-x-3 text-[11px] font-semibold text-slate-500">
+                {ISTASYON_SIRA.filter((st) => st !== kiosk && istasyonYuk[st] > 0).map((st) => (
+                  <span key={st} className={IST_RENK[st]?.metin}>
+                    {ISTASYONLAR[st].ikon} {ISTASYONLAR[st].ad}: {istasyonYuk[st]} ürün
+                  </span>
+                ))}
               </div>
             </div>
             <button
@@ -502,7 +525,7 @@ export function MutfakClient({ initial }: { initial: MutfakSiparis[] }) {
             </div>
             <div>
               <h1 className="text-lg font-extrabold leading-tight">Mutfak Ekranı</h1>
-              <div className="text-xs text-slate-500">{acikSayi} açık sipariş</div>
+              <div className="text-xs text-slate-500">{acikSayi} masa · {bekleyenAdet} ürün</div>
             </div>
           </div>
           <div className="ml-auto flex items-center gap-2">
@@ -545,8 +568,22 @@ export function MutfakClient({ initial }: { initial: MutfakSiparis[] }) {
               <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">İstasyon</span>
               <div className="flex flex-wrap gap-1.5">
                 {(['all', ...ISTASYON_SIRA] as string[]).map((s) => (
-                  <button key={s} onClick={() => setFIstasyon(s)} className={pillCls(fIstasyon === s)}>
-                    {s === 'all' ? 'Tümü' : ISTASYONLAR[s].ad}
+                  <button
+                    key={s}
+                    onClick={() => setFIstasyon(s)}
+                    className={`${pillCls(fIstasyon === s)} inline-flex items-center gap-1.5`}
+                  >
+                    {s === 'all' ? 'Tümü' : `${ISTASYONLAR[s].ikon} ${ISTASYONLAR[s].ad}`}
+                    {s !== 'all' && istasyonYuk[s] > 0 && (
+                      <span
+                        className={`rounded-full px-1.5 text-[11px] font-extrabold tabular-nums ${
+                          fIstasyon === s ? 'bg-slate-900 text-slate-100' : 'bg-slate-800 text-slate-200'
+                        }`}
+                        title="Ekrandaki ürün"
+                      >
+                        {istasyonYuk[s]}
+                      </span>
+                    )}
                   </button>
                 ))}
               </div>
@@ -560,17 +597,6 @@ export function MutfakClient({ initial }: { initial: MutfakSiparis[] }) {
               )}
             </div>
           )}
-
-          <div className="flex items-center gap-2">
-            <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">Sırala</span>
-            <div className="flex gap-1.5">
-              {([['bekleme', 'Bekleyen önce'], ['servis', 'Servis yakını']] as const).map(([k, ad]) => (
-                <button key={k} onClick={() => setSira(k)} className={pillCls(sira === k)}>
-                  {ad}
-                </button>
-              ))}
-            </div>
-          </div>
 
           <div className="ml-auto inline-flex gap-1 rounded-xl border border-slate-700 bg-slate-900 p-1">
             {([['masa', 'Masa'], ['sutun', 'Sütun'], ['toplu', 'Toplu']] as const).map(([k, ad]) => (
@@ -607,9 +633,9 @@ export function MutfakClient({ initial }: { initial: MutfakSiparis[] }) {
       <div style={buyuk ? { zoom: 1.18 } : undefined}>
         {/* ÖZET ŞERİDİ */}
         <div className="no-scrollbar flex items-center gap-5 overflow-x-auto px-4 pt-5 sm:px-6">
-          <span className="shrink-0 text-[11px] font-bold uppercase tracking-wide text-slate-500">Hazırlanacak</span>
+          <span className="shrink-0 text-[11px] font-bold uppercase tracking-wide text-slate-500">Ekranda</span>
           {ozet.length === 0 ? (
-            <span className="text-sm text-slate-500">Bekleyen ürün yok</span>
+            <span className="text-sm text-slate-500">Ürün yok</span>
           ) : (
             ozet.map((o, i) => (
               <div key={o.istasyon + o.ad} className="flex shrink-0 items-center gap-2.5">
@@ -635,9 +661,7 @@ export function MutfakClient({ initial }: { initial: MutfakSiparis[] }) {
                     s={s}
                     now={now}
                     yeni={yeniSet.has(s.adisyonId)}
-                    onKalem={kalemCevir}
-                    onHazir={siparisHazir}
-                    onAlindi={siparisAlindi}
+                    diger={digerIstasyon.get(s.adisyonId)}
                   />
                 ))}
               </div>
@@ -668,9 +692,7 @@ export function MutfakClient({ initial }: { initial: MutfakSiparis[] }) {
                           s={s}
                           now={now}
                           yeni={yeniSet.has(s.adisyonId)}
-                          onKalem={kalemCevir}
-                          onHazir={siparisHazir}
-                          onAlindi={siparisAlindi}
+                          diger={digerIstasyon.get(s.adisyonId)}
                         />
                       ))
                     )}
@@ -724,6 +746,8 @@ export function MutfakClient({ initial }: { initial: MutfakSiparis[] }) {
                 </div>
               </div>
             ))}
+
+          {gorunenDusen.length > 0 && aktifGorunum !== 'toplu' && <DusenListe list={gorunenDusen} now={now} />}
         </main>
       </div>
       </div>
@@ -749,43 +773,30 @@ function SiparisKart({
   s,
   now,
   yeni,
-  onKalem,
-  onHazir,
-  onAlindi,
+  diger,
 }: {
-  s: MutfakSiparis;
+  s: MutfakSiparis; // ekrandaki kalemler (istasyon filtreli olabilir)
   now: number;
   yeni: boolean;
-  onKalem: (s: MutfakSiparis, k: MutfakKalem) => void;
-  onHazir: (s: MutfakSiparis) => void;
-  onAlindi: (s: MutfakSiparis) => void;
+  diger: Map<string, string[]> | undefined; // masanın tüm istasyonlarındaki ekrandaki ürünler
 }) {
-  const dk = dkHesap(now, s.acilis);
-  const hepHazir = s.kalemler.every((k) => k.durum === 'hazir');
-  const durum = hepHazir ? 'hazir' : dk >= SERVIS_DK ? 'late' : dk >= UYARI_DK ? 'warn' : 'ok';
-  const normal = s.kalemler.filter((k) => !k.ek);
-  const ekler = s.kalemler.filter((k) => k.ek);
+  const ilk = enEski(s.kalemler);
+  const dk = dkHesap(now, ilk);
 
-  // Soğuma sayacı: en son hazır olan kalemden bu yana geçen süre.
-  const hazirZamanlar = s.kalemler.map((k) => k.hazirZaman).filter((z): z is string => !!z);
-  const hazirDk =
-    hepHazir && hazirZamanlar.length > 0
-      ? dkHesap(now, hazirZamanlar.reduce((a, b) => (new Date(a) > new Date(b) ? a : b)))
-      : null;
-  const soguyor = hazirDk !== null && hazirDk >= HAZIR_ESIK_DK;
+  // Kart birden çok istasyon içeriyorsa (Tümü görünümü) kalemler istasyon başlıklarıyla
+  // gruplanır; tek istasyonsa başlıksız.
+  const kartIstasyonlar = ISTASYON_SIRA.filter((st) => s.kalemler.some((k) => k.istasyon === st));
+  const grupla = kartIstasyonlar.length > 1;
+  const digerleri = [...(diger ?? [])].filter(([st]) => !kartIstasyonlar.includes(st));
+
+  // Ekranda kalma çubuğu: kartın en eski kalemi istasyon süresinin ne kadarını doldurdu.
+  const ilkIst = s.kalemler.find((k) => k.zaman === ilk)?.istasyon ?? kartIstasyonlar[0];
+  const doluluk = Math.min(1, (now - new Date(ilk).getTime()) / (ekranDk(ilkIst) * 60000));
 
   return (
     <div
       className={`flex flex-col overflow-hidden rounded-2xl border bg-slate-900 ${
-        yeni
-          ? 'mk-new border-blue-400/60'
-          : durum === 'hazir'
-            ? soguyor
-              ? 'border-rose-500/50'
-              : 'border-emerald-500/40'
-            : durum === 'late'
-              ? 'border-rose-500/40'
-              : 'border-slate-800'
+        yeni ? 'mk-new border-blue-400/60' : 'border-slate-800'
       }`}
     >
       <div className="flex items-center gap-2.5 px-5 pb-3 pt-4">
@@ -796,94 +807,96 @@ function SiparisKart({
         {yeni && (
           <span className="rounded bg-blue-400 px-2 py-0.5 text-[10px] font-extrabold tracking-wide text-slate-950">YENİ</span>
         )}
-        <span
-          className={`ml-auto inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[13px] font-bold ${
-            durum === 'late'
-              ? 'bg-rose-500/10 text-rose-300'
-              : durum === 'warn'
-                ? 'text-amber-300'
-                : durum === 'hazir'
-                  ? 'text-emerald-300'
-                  : 'text-slate-400'
-          }`}
-        >
-          <i
-            className={`h-1.5 w-1.5 rounded-full ${
-              durum === 'late'
-                ? 'mk-dot bg-rose-400'
-                : durum === 'warn'
-                  ? 'bg-amber-400'
-                  : durum === 'hazir'
-                    ? 'bg-emerald-400'
-                    : 'bg-slate-500'
-            }`}
-          />
-          {dk} dk
+        <span className="ml-auto text-[13px] font-bold tabular-nums text-slate-400">
+          {dk < 1 ? 'şimdi' : `${dk} dk`}
         </span>
       </div>
 
-      <div className="px-5">
-        {normal.map((k) => (
-          <KalemSatiri key={k.id} k={k} onTik={() => onKalem(s, k)} />
-        ))}
-        {ekler.length > 0 && (
-          <>
-            <div className="mt-3 border-t border-dashed border-slate-700 pt-3 text-[10.5px] font-extrabold uppercase tracking-wide text-amber-300">
-              ＋ Ek sipariş
+      <div className="px-5 pb-4">
+        {kartIstasyonlar.map((st, i) => {
+          const ks = s.kalemler.filter((k) => k.istasyon === st);
+          const normal = ks.filter((k) => !k.ek);
+          const ekler = ks.filter((k) => k.ek);
+          return (
+            <div key={st}>
+              {grupla && (
+                <div
+                  className={`flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wide ${
+                    i > 0 ? 'mt-2 border-t border-slate-700 pt-3' : ''
+                  } ${IST_RENK[st]?.metin}`}
+                >
+                  {ISTASYONLAR[st]?.ikon} {ISTASYONLAR[st]?.ad}
+                </div>
+              )}
+              {normal.map((k) => (
+                <KalemSatiri key={k.id} k={k} />
+              ))}
+              {ekler.length > 0 && (
+                <>
+                  <div className="mt-3 border-t border-dashed border-slate-700 pt-3 text-[10.5px] font-extrabold uppercase tracking-wide text-amber-300">
+                    ＋ Ek sipariş
+                  </div>
+                  {ekler.map((k) => (
+                    <KalemSatiri key={k.id} k={k} ek />
+                  ))}
+                </>
+              )}
             </div>
-            {ekler.map((k) => (
-              <KalemSatiri key={k.id} k={k} onTik={() => onKalem(s, k)} ek />
+          );
+        })}
+
+        {/* Aynı masanın diğer istasyonu — fırın/ızgara senkronu */}
+        {digerleri.length > 0 && (
+          <div className="mt-3 flex flex-col gap-1">
+            {digerleri.map(([st, urunler]) => (
+              <span key={st} className={`text-[11px] font-semibold ${IST_RENK[st]?.metin ?? 'text-slate-400'}`}>
+                {ISTASYONLAR[st]?.ikon} {ISTASYONLAR[st]?.ad}&apos;da da: {urunler.join(', ')}
+              </span>
             ))}
-          </>
+          </div>
         )}
       </div>
 
-      {hepHazir ? (
-        <div className="mt-4 flex items-center gap-3 px-5 pb-5 pt-1">
-          <span className={`flex flex-1 items-center gap-2 text-[13px] font-bold ${soguyor ? 'text-rose-300' : 'text-emerald-300'}`}>
-            <i className={`mk-dot h-2 w-2 rounded-full ${soguyor ? 'bg-rose-400' : 'bg-emerald-400'}`} />
-            {soguyor ? `Soğuyor · ${hazirDk} dk` : hazirDk !== null ? `Hazır · ${hazirDk} dk` : 'Hazır · garson bekliyor'}
-          </span>
-          <button
-            onClick={() => onAlindi(s)}
-            className="rounded-xl bg-emerald-500 px-4 py-2.5 text-sm font-extrabold text-emerald-950 hover:brightness-105"
-          >
-            Alındı
-          </button>
-        </div>
-      ) : (
-        <div className="mt-4 px-5 pb-5 pt-1">
-          <button
-            onClick={() => onHazir(s)}
-            className="w-full rounded-xl border border-slate-700 bg-slate-800 py-3 text-sm font-bold text-slate-100 transition-colors hover:border-emerald-500 hover:bg-emerald-500/10 hover:text-emerald-300"
-          >
-            ✓ Hazır · garsona bildir
-          </button>
-        </div>
-      )}
+      {/* Ekranda kalma süresi — dolunca kart kendiliğinden düşer */}
+      <div className="h-1 bg-slate-800">
+        <div
+          className={`h-full ${IST_RENK[ilkIst]?.bar ?? 'bg-slate-500'} opacity-60 transition-[width] duration-1000`}
+          style={{ width: `${(1 - doluluk) * 100}%` }}
+        />
+      </div>
     </div>
   );
 }
 
-function KalemSatiri({ k, onTik, ek }: { k: MutfakKalem; onTik: () => void; ek?: boolean }) {
-  const hazir = k.durum === 'hazir';
+// Süresi dolup ekrandan düşen siparişler — kapalı başlar; usta "bu masanın
+// kebabı neydi?" derse açıp bakar. Hiçbir şey kaybolmaz.
+function DusenListe({ list, now }: { list: MutfakSiparis[]; now: number }) {
   return (
-    <button
-      onClick={onTik}
-      className={`flex w-full items-start gap-3 py-3.5 text-left ${ek ? '' : 'border-t border-slate-800 first:border-t-0'} ${
-        hazir ? 'opacity-40' : ''
-      }`}
-    >
-      <span
-        className={`mt-0.5 grid h-6 w-6 shrink-0 place-items-center rounded-lg border-2 text-sm ${
-          hazir ? 'border-emerald-400 bg-emerald-400 text-emerald-950' : 'border-slate-600 text-transparent'
-        }`}
-      >
-        ✓
-      </span>
-      <span className="min-w-7 text-xl font-extrabold tabular-nums">{k.adet}×</span>
+    <details className="mt-8 rounded-2xl border border-slate-800 bg-slate-900/50">
+      <summary className="cursor-pointer select-none px-5 py-3 text-sm font-bold text-slate-400">
+        Ekrandan düşenler ({list.length}) — son {DUSEN_PENCERE_DK} dk
+      </summary>
+      <ul className="divide-y divide-slate-800 border-t border-slate-800">
+        {list.map((s) => (
+          <li key={s.adisyonId} className="flex items-baseline gap-3 px-5 py-2.5 text-sm">
+            <span className="w-20 shrink-0 font-extrabold text-slate-300">{s.masaAd}</span>
+            <span className="min-w-0 flex-1 text-slate-400">
+              {s.kalemler.map((k) => `${k.adet}× ${k.urunAd}${k.ozelNot ? ` (${k.ozelNot})` : ''}`).join(', ')}
+            </span>
+            <span className="shrink-0 text-xs tabular-nums text-slate-500">{dkHesap(now, enEski(s.kalemler))} dk önce</span>
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
+function KalemSatiri({ k, ek }: { k: MutfakKalem; ek?: boolean }) {
+  return (
+    <div className={`flex w-full items-start gap-3 py-3 ${ek ? '' : 'border-t border-slate-800 first:border-t-0'}`}>
+      <span className="min-w-8 text-2xl font-extrabold leading-none tabular-nums">{k.adet}×</span>
       <span className="min-w-0 flex-1">
-        <span className={`text-[15px] font-bold leading-tight ${hazir ? 'line-through' : ''}`}>
+        <span className="text-base font-bold leading-tight">
           {k.urunAd}
           {porsiyonEtiket(k.porsiyon) && (
             <span className="ml-1.5 rounded bg-amber-500/15 px-1.5 py-0.5 align-middle text-[11px] font-bold text-amber-300">
@@ -911,6 +924,6 @@ function KalemSatiri({ k, onTik, ek }: { k: MutfakKalem; onTik: () => void; ek?:
           </span>
         )}
       </span>
-    </button>
+    </div>
   );
 }

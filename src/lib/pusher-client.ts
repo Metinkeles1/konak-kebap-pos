@@ -22,6 +22,5 @@ export {
   OLAY_ADISYON_KAPANDI,
   MUTFAK_KANAL,
   OLAY_MUTFAK,
-  OLAY_MUTFAK_HAZIR,
   OLAY_MUTFAK_IPTAL,
 } from './realtime';

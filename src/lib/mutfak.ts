@@ -15,12 +15,16 @@ export type Istasyon = {
   key: string;
   ad: string; // fişte/başlıkta görünen ad
   ikon: string; // emoji rozet
+  // Mutfak ekranı pasiftir (kimse "hazır" işaretlemez): kalem siparişe girdikten
+  // bu kadar dk sonra ekrandan kendiliğinden düşer ("Ekrandan düşenler"e iner).
+  // Fırın (lahmacun/pide) ızgaradan hızlı çıkar; her istasyon kendi süresiyle.
+  ekranDk: number;
 };
 
 export const ISTASYONLAR: Record<string, Istasyon> = {
-  izgara: { key: 'izgara', ad: 'Izgara', ikon: '🔥' },
-  firin: { key: 'firin', ad: 'Fırın', ikon: '🫓' },
-  ocak: { key: 'ocak', ad: 'Ocak', ikon: '🍳' },
+  izgara: { key: 'izgara', ad: 'Izgara', ikon: '🔥', ekranDk: 25 },
+  firin: { key: 'firin', ad: 'Fırın', ikon: '🫓', ekranDk: 15 },
+  ocak: { key: 'ocak', ad: 'Ocak', ikon: '🍳', ekranDk: 15 },
 };
 
 // İstasyon çıktı sırası — fişte üstten alta bu sırayla basılır.
