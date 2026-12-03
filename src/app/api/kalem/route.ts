@@ -72,7 +72,12 @@ export async function POST(req: Request) {
     if (sade) {
       const g = await tx.adisyonKalem.update({
         where: { id: sade.id },
-        data: { adet: sade.adet + adetN }, // satırın kilitli fiyatı korunur
+        data: {
+          adet: sade.adet + adetN, // satırın kilitli fiyatı korunur
+          // Özellik öncesi satır (null = tamamı basılmış sayılır): eski adedi
+          // "gönderilmiş" diye sabitle → yeni dokunuş Gönder'de fark olarak basılsın.
+          ...(sade.gonderilenAdet === null ? { gonderilenAdet: sade.adet } : {}),
+        },
         select: { id: true },
       });
       kalemId = g.id;
@@ -87,6 +92,7 @@ export async function POST(req: Request) {
           porsiyon: p,
           yarim: yarimMi(p),
           not: temizNot,
+          gonderilenAdet: 0, // fişli istasyona henüz basılmadı ("Mutfağa Gönder" basar)
         },
         select: { id: true },
       });

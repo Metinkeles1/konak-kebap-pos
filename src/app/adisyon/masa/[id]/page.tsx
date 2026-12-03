@@ -2,6 +2,7 @@ import { notFound } from 'next/navigation';
 import { getAdisyonDetay } from '@/lib/adisyon';
 import { getMenu, grupla } from '@/lib/menu';
 import { olcumBaslat } from '@/lib/olcum';
+import { fisIstasyonlari } from '@/lib/paket-fis';
 import { AdisyonClient } from './AdisyonClient';
 
 export const dynamic = 'force-dynamic';
@@ -17,13 +18,20 @@ export default async function MasaPage({
 
   // Masa açılış süresi teşhisi → Vercel loglarında "[süre] masa/<id> ..." satırı.
   const olcum = olcumBaslat(`masa/${masaId}`);
-  const [detay, urunler] = await Promise.all([
+  const [detay, urunler, istasyonlar] = await Promise.all([
     getAdisyonDetay(masaId),
     getMenu(),
+    fisIstasyonlari(),
   ]);
   olcum.adim('db');
   olcum.logla();
   if (!detay) notFound();
 
-  return <AdisyonClient detay={detay} gruplar={grupla(urunler)} />;
+  return (
+    <AdisyonClient
+      detay={detay}
+      gruplar={grupla(urunler)}
+      fisIstasyonlari={istasyonlar ?? []}
+    />
+  );
 }

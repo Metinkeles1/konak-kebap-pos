@@ -23,6 +23,9 @@ export type KalemDetay = {
   durum: string; // "acik" | "odendi"
   kaynakMasa: string | null;
   not: string | null;
+  // Fişli istasyona (Fırın yazıcısı) basılmış adet; null = özellik öncesi kayıt
+  // (tamamı basılmış sayılır). Gönder sayacı: adet − gonderilenAdet.
+  gonderilenAdet: number | null;
 };
 
 export type IptalKaydi = {
@@ -74,6 +77,7 @@ function ortakDetay(a: AdisyonKayit | null) {
         durum: k.durum,
         kaynakMasa: k.kaynakMasa,
         not: k.not,
+        gonderilenAdet: k.gonderilenAdet,
       }))
     : [];
 

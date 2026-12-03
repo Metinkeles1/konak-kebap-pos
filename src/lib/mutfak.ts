@@ -21,6 +21,10 @@ export type Istasyon = {
   ekranDk: number;
 };
 
+// Bu istasyonlar MUTFAK EKRANI (KDS) içindir. Fiş YAZICISI ayrı yönetilir:
+// paket sisteminin (take-away-system) Ayarlar → İstasyonlar ekranında — bkz.
+// FisIstasyonu aşağıda ve src/lib/paket-fis.ts.
+
 export const ISTASYONLAR: Record<string, Istasyon> = {
   izgara: { key: 'izgara', ad: 'Izgara', ikon: '🔥', ekranDk: 25 },
   firin: { key: 'firin', ad: 'Fırın', ikon: '🫓', ekranDk: 15 },
@@ -52,6 +56,64 @@ export function istasyonBul(kategori: string | undefined): Istasyon | null {
   if (!kategori) return null;
   const key = KATEGORI_ISTASYON[kategori];
   return key ? ISTASYONLAR[key] : null;
+}
+
+// Fiş basan istasyon — paket sisteminin Ayarlar → İstasyonlar ekranında
+// bilgisayar+yazıcı seçilmiş olanlar (GET /api/pos/istasyonlar). Ürün id'leri ve
+// kategoriler iki sistemde aynı (menü oradan senkronlanır).
+export type FisIstasyonu = {
+  id: string;
+  ad: string; // "Fırın"
+  kategoriler: string[];
+  urunler: string[]; // tek tek atanmış ürün id'leri — kategoriden önce gelir
+};
+
+// Ürünün fişi hangi istasyondan çıkar (paket sistemiyle aynı kural: önce ürün,
+// sonra kategori). null = fiş basmaz (yalnız mutfak ekranı / hiç).
+// Gönder butonu, sayaç ve "göndermeden çıkma" uyarısı yalnız bunları sayar.
+export function fisIstasyonuBul(
+  istasyonlar: readonly FisIstasyonu[],
+  urunId: string,
+  kategori: string | undefined
+): FisIstasyonu | null {
+  return (
+    istasyonlar.find((s) => s.urunler.includes(urunId)) ??
+    (kategori ? istasyonlar.find((s) => s.kategoriler.includes(kategori)) : undefined) ??
+    null
+  );
+}
+
+// Satırdan henüz yazıcıya basılmamış adet. gonderilenAdet null = özellik öncesi
+// kayıt → tamamı gönderilmiş sayılır (bkz. schema AdisyonKalem.gonderilenAdet).
+export function gonderilmemisAdet(k: { adet: number; gonderilenAdet: number | null }): number {
+  return Math.max(0, k.adet - (k.gonderilenAdet ?? k.adet));
+}
+
+// Basılmış (fişli) bir kalem düzenlenince/silinince ne olur — TEK KARAR
+// (sunucu fişi basar, istemci sayacı aynı kuralla optimistik günceller):
+//  · sil                    → basılan adet kadar İPTAL fişi
+//  · not/porsiyon değişti   → eski→yeni DEĞİŞİKLİK fişi; satırın yeni hali basılmış olur
+//  · adet basılanın altına  → fark kadar İPTAL fişi
+//  · adet arttı / aynı      → fiş yok; artan fark sonraki "Gönder"de basılır
+export type BasimKarari = {
+  gonderilenAdet: number; // satıra yazılacak yeni değer
+  fis: null | { tur: 'iptal'; adet: number } | { tur: 'degisiklik' };
+};
+
+export function duzenlemeBasimKarari(
+  eski: { adet: number; porsiyon: number; not: string | null; gonderilenAdet: number | null },
+  yeni: { adet: number; porsiyon: number; not: string | null } | null // null = sil
+): BasimKarari {
+  const basilmis = eski.gonderilenAdet ?? eski.adet;
+  if (basilmis <= 0) return { gonderilenAdet: 0, fis: null };
+  if (!yeni) return { gonderilenAdet: 0, fis: { tur: 'iptal', adet: basilmis } };
+  if (yeni.porsiyon !== eski.porsiyon || (yeni.not ?? null) !== (eski.not ?? null)) {
+    return { gonderilenAdet: yeni.adet, fis: { tur: 'degisiklik' } };
+  }
+  if (yeni.adet < basilmis) {
+    return { gonderilenAdet: yeni.adet, fis: { tur: 'iptal', adet: basilmis - yeni.adet } };
+  }
+  return { gonderilenAdet: basilmis, fis: null };
 }
 
 // --- 2) PİŞİRME TERCİHLERİ (kategori bazlı çipler) ---------------------------

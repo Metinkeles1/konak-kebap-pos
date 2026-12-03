@@ -30,9 +30,9 @@ model Urun {
 }
 
 model Bolge {
-  id      Int    @id @default(autoincrement())
-  ad      String
-  sira    Int
+  id   Int    @id @default(autoincrement())
+  ad   String
+  sira Int
 
   // --- Kat / tek-ekran yerleşimi ---
   // Aynı `kat` değerine sahip bölgeler salon ekranında TEK krokide, yan yana
@@ -55,12 +55,12 @@ model Masa {
   durum   String @default("bos") // "bos" | "dolu"
 
   // --- Kroki konumu: salon ekranda veriden çizilir, koda gömülmez (SETUP §3) ---
-  x     Int    @default(0) // floor-plan x (px)
-  y     Int    @default(0) // floor-plan y (px)
-  en      Int    @default(1) // 1 = tekli, 2 = geniş/birleşik masa
-  sekil   String @default("kare") // "kare" | "yuvarlak" | "dikdortgen"
-  tip     String @default("masa") // "masa" | "kasa" (kasa = tıklanamaz mobilya, sayıma girmez)
-  kapasite Int   @default(4) // oturma kapasitesi (kişi); sadece tip="masa" için anlamlı
+  x        Int    @default(0) // floor-plan x (px)
+  y        Int    @default(0) // floor-plan y (px)
+  en       Int    @default(1) // 1 = tekli, 2 = geniş/birleşik masa
+  sekil    String @default("kare") // "kare" | "yuvarlak" | "dikdortgen"
+  tip      String @default("masa") // "masa" | "kasa" (kasa = tıklanamaz mobilya, sayıma girmez)
+  kapasite Int    @default(4) // oturma kapasitesi (kişi); sadece tip="masa" için anlamlı
 
   adisyonlar Adisyon[]
 
@@ -68,17 +68,17 @@ model Masa {
 }
 
 model Adisyon {
-  id          Int            @id @default(autoincrement())
+  id          Int       @id @default(autoincrement())
   // masaId null = gel-al/paket (masaya bağlı değil). tip ile ayrılır.
-  masa        Masa?          @relation(fields: [masaId], references: [id])
+  masa        Masa?     @relation(fields: [masaId], references: [id])
   masaId      Int?
-  tip         String         @default("masa") // "masa" | "gelal"
+  tip         String    @default("masa") // "masa" | "gelal"
   etiket      String? // gel-al sipariş etiketi (örn. "Paket 3"); masa adisyonunda null
-  acilis      DateTime       @default(now())
+  acilis      DateTime  @default(now())
   kapanis     DateTime?
-  durum       String         @default("acik") // "acik" | "kapali"
-  toplam      Decimal        @default(0) // ikram HARİÇ kalemlerin toplamı
-  odenenTutar Decimal        @default(0) // tutar bazlı tahsilatlar (eşit/serbest bölme)
+  durum       String    @default("acik") // "acik" | "kapali"
+  toplam      Decimal   @default(0) // ikram HARİÇ kalemlerin toplamı
+  odenenTutar Decimal   @default(0) // tutar bazlı tahsilatlar (eşit/serbest bölme)
 
   // --- İndirim (hesap geneli): tip+değer girilir, etkin ₺ türetilip indirim'de tutulur ---
   indirimTip   String? //  "yuzde" | "tutar" | null (indirim yok)
@@ -110,11 +110,18 @@ model AdisyonKalem {
   not        String?
   zaman      DateTime @default(now())
 
-  // Mutfak ekranı (KDS) aşaması — yalnız mutfağa giden kategoriler (kebap/lahmacun…)
-  // için anlamlı. "bekliyor" = hazırlanıyor, "hazir" = pişti/garson bekliyor,
-  // "alindi" = garson servise aldı (mutfak ekranından düşer).
+  // ESKİ — mutfak ekranı artık pasif (kalem istasyon süresi dolunca kendiliğinden
+  // düşer, kimse işaretlemez). Bu iki kolon yazılmıyor; "alindi" olan eski kayıtlar
+  // ekranda gösterilmez. Kolon silmek db push'ta veri kaybı onayı istediği için duruyor.
   mutfakDurum String    @default("bekliyor") // "bekliyor" | "hazir" | "alindi"
   hazirZaman  DateTime? // "hazir" olduğu an — soğuma (servis bekleme) sayacı için
+
+  // Fişli istasyona (örn. Fırın yazıcısı) bu satırdan KAÇ ADET basıldı. Aynı ürüne
+  // tekrar dokununca satırın adedi artar; "Gönder" yalnız FARKI (adet − gonderilen)
+  // basar → aynı ürün iki kez basılmaz. Azaltma/silmede fark kadar İPTAL fişi çıkar.
+  // null = bu özellikten ÖNCE açılmış kayıt → tamamı gönderilmiş sayılır (deploy
+  // anında açık masalardaki eski ürünler fırına yeniden basılmasın). Yeni satır 0 ile yazılır.
+  gonderilenAdet Int?
 
   // Kalem bazlı tahsilatta bu kalemi hangi ödeme kapadı — tahsilat geri
   // alınınca kalemi tekrar "acik" yapabilmek için (gün sonu/geçmiş düzenleme).
@@ -137,7 +144,7 @@ model Tahsilat {
   detay     String? // "4 kişiden 1 pay" / "İÇ3 kebap+ayran" gibi açıklama
   zaman     DateTime @default(now())
 
-  kalemler  AdisyonKalem[] // kalem bazlı ödemede kapatılan kalemler (geri alma için)
+  kalemler AdisyonKalem[] // kalem bazlı ödemede kapatılan kalemler (geri alma için)
 
   @@index([adisyonId])
   @@index([zaman]) // gün sonu ciro sorgusu için
@@ -157,4 +164,19 @@ model Iptal {
 
   @@index([adisyonId])
   @@index([zaman]) // gün sonu iptal raporu için
+}
+
+// Paket sistemine (take-away-system → kasa programı → istasyon yazıcısı) giden
+// fiş — "giden kutusu". İstasyon fişi POS'ta basılmaz; paket sisteminin
+// /api/pos/fis ucuna yollanır. Satır, kalem değişikliğiyle AYNI transaction'da
+// yazılır, hemen ardından iletilip silinir. Paket sistemine o an ulaşılamazsa
+// satır kalır ve sonraki gönderimde sırasıyla yeniden denenir → İPTAL fişi
+// kaybolmaz. Fiş anahtarı "fg-<id>": tekrar iletim paket sisteminde çift basmaz.
+model FisGiden {
+  id        Int      @id @default(autoincrement())
+  govde     Json // /api/pos/fis isteği (anahtar hariç)
+  ozet      String // log için: "Masa İÇ4 · Fırın İPTAL"
+  deneme    Int      @default(0)
+  hata      String?
+  olusturma DateTime @default(now())
 }

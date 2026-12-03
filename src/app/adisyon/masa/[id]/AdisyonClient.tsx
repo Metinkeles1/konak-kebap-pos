@@ -32,13 +32,17 @@ import {
 import { AdisyonFis } from '@/components/receipt/AdisyonFis';
 import { MutfakFisi } from '@/components/receipt/MutfakFisi';
 import {
+  duzenlemeBasimKarari,
+  fisIstasyonuBul,
+  type FisIstasyonu,
+  gonderilmemisAdet,
   mutfakGruplari,
   tekliGrupSecenekleri,
   TUM_NOT_SECENEKLERI,
 } from '@/lib/mutfak';
 import { Ikon, type IkonAd } from '@/components/PosIkon';
 
-type Modal = null | 'bol' | 'masa' | 'kalemTasi' | 'fis' | 'mutfak' | 'indirim';
+type Modal = null | 'bol' | 'masa' | 'kalemTasi' | 'fis' | 'mutfak' | 'indirim' | 'gonderUyari';
 // Ürün bazlı bölme zaten "hesaptan seç + Öde" ile yapılır; Böl modalı yalnızca
 // modal gerektiren iki yöntem içindir.
 type BolYontem = 'esit' | 'serbest';
@@ -146,9 +150,13 @@ const UrunIzgara = memo(function UrunIzgara({
 export function AdisyonClient({
   detay,
   gruplar,
+  fisIstasyonlari,
 }: {
   detay: AdisyonDetay;
   gruplar: UrunGrubu[];
+  // Fiş basan istasyonlar (paket sistemi → Ayarlar → İstasyonlar), örn. Fırın.
+  // Bunlara giden ürünler "Gönder" ile o istasyonun yazıcısından basılır.
+  fisIstasyonlari: FisIstasyonu[];
 }) {
   const router = useRouter();
   const now = useNow(20000);
@@ -463,7 +471,12 @@ export function AdisyonClient({
       optimistikUygula({
         tip: 'guncelle',
         id: mevcut.id,
-        veri: { adet: mevcut.adet + 1 },
+        // Özellik öncesi satır (null): eski adet basılmış sayılır → yeni dokunuş
+        // fark olarak "Gönder"e düşer (sunucu aynısını yapar, bkz. /api/kalem).
+        veri: {
+          adet: mevcut.adet + 1,
+          ...(mevcut.gonderilenAdet === null ? { gonderilenAdet: mevcut.adet } : {}),
+        },
       });
     } else {
       optimistikUygula({
@@ -479,6 +492,7 @@ export function AdisyonClient({
           durum: 'acik',
           kaynakMasa: null,
           not: null,
+          gonderilenAdet: 0,
         },
       });
     }
@@ -543,10 +557,22 @@ export function AdisyonClient({
     setDuzenle(null);
     setHata(null);
     // Local ANINDA güncellenir; kayıt arka planda (kuyrukta).
+    // Fişli istasyonda basılmış adet: sunucuyla AYNI kural (İPTAL/DEĞİŞİKLİK fişi
+    // sunucuda basılır; burada yalnız "gönderilmemiş" sayacı doğru kalsın).
+    const karar = fisIstasyonuBul(fisIstasyonlari, k.urunId, urunMap.get(k.urunId)?.category)
+      ? duzenlemeBasimKarari(k, { adet: pAdet, porsiyon: pPorsiyon, not })
+      : null;
     optimistikUygula({
       tip: 'guncelle',
       id: k.id,
-      veri: { adet: pAdet, porsiyon: pPorsiyon, ikram: pIkram, birimFiyat: porsiyonFiyat(baz, pPorsiyon), not },
+      veri: {
+        adet: pAdet,
+        porsiyon: pPorsiyon,
+        ikram: pIkram,
+        birimFiyat: porsiyonFiyat(baz, pPorsiyon),
+        not,
+        ...(karar ? { gonderilenAdet: karar.gonderilenAdet } : {}),
+      },
     });
     // Kuyruğa al: uçuşta olan ekleme istekleri bitmeden gitmesin, yoksa
     // sunucu adedi tekrar artırıp bu düşürmeyi ezer ("4'e düşüremiyorum").
@@ -749,7 +775,9 @@ export function AdisyonClient({
           router.refresh(); // optimistik ödemeyi sunucu gerçeğine geri çek
           return;
         }
-        if (hepKapanir || j?.kapandi) donSalonaBos();
+        // Hesap kapandı → salona dön; gönderilmemiş fişli ürün varsa önce uyar (gel-al'da
+        // önce ödeme alınıp sonra gönderilebilir — kapalı adisyonun fişi de basılır).
+        if (hepKapanir || j?.kapandi) cikisIste(donSalonaBos);
       } catch {
         setHata('Bağlantı hatası');
         router.refresh();
@@ -821,6 +849,91 @@ export function AdisyonClient({
     );
   };
 
+  // --- MUTFAĞA GÖNDER (fişli istasyon yazıcısı, örn. Fırın) -------------------
+  // Ürün eklemek her dokunuşta kaydolur ama fiş YALNIZ burada basılır: sunucu
+  // her satırın gönderilmemiş adedini (adet − gonderilenAdet) istasyon başına
+  // tek fişte yazıcı kuyruğuna koyar. Sonradan eklenenler "EK SİPARİŞ" fişiyle
+  // yalnız farkı basar → aynı ürün iki kez basılmaz.
+  const istasyonu = useCallback(
+    (k: KalemDetay) => fisIstasyonuBul(fisIstasyonlari, k.urunId, urunMap.get(k.urunId)?.category),
+    [fisIstasyonlari, urunMap]
+  );
+  const fisliMi = useCallback((k: KalemDetay) => istasyonu(k) !== null, [istasyonu]);
+  const bekleyenFis = useMemo(() => {
+    let adet = 0;
+    const istasyonlar = new Set<string>();
+    for (const k of optimistikKalemler) {
+      const ist = istasyonu(k);
+      const n = ist ? gonderilmemisAdet(k) : 0;
+      if (n > 0) {
+        adet += n;
+        istasyonlar.add(ist!.ad);
+      }
+    }
+    return { adet, istasyonlar: [...istasyonlar] };
+  }, [optimistikKalemler, istasyonu]);
+  // Bu ekranda bir şey gönderildi mi (✓ rozeti için).
+  const [sonGonderim, setSonGonderim] = useState<string | null>(null);
+  // Gönderim hatası — Gönder çubuğunda görünür (mobilde Hesap kapalıyken de).
+  const [gonderHata, setGonderHata] = useState<string | null>(null);
+
+  // Gönder isteği de kalem KUYRUĞUNA girer: kendinden önce dokunulan ürünler
+  // sunucuya yazılmış olur, sonra dokunulanlar bu fişe girmez — ekrandaki
+  // "gönderilmemiş" sayaç sunucuyla birebir kalır. Ekran ANINDA "gönderildi" olur.
+  // true = gönderildi (veya gönderilecek bir şey yoktu).
+  const mutfagaGonder = useCallback((): Promise<boolean> => {
+    const isaretli = kalemlerRef.current
+      .filter((k) => fisliMi(k) && gonderilmemisAdet(k) > 0)
+      .map((k) => ({ id: k.id, onceki: k.gonderilenAdet, adet: k.adet }));
+    if (isaretli.length === 0) return Promise.resolve(true);
+    setGonderHata(null);
+    for (const x of isaretli) {
+      optimistikUygula({ tip: 'guncelle', id: x.id, veri: { gonderilenAdet: x.adet } });
+    }
+    const geriAl = () => {
+      for (const x of isaretli) {
+        optimistikUygula({ tip: 'guncelle', id: x.id, veri: { gonderilenAdet: x.onceki } });
+      }
+    };
+    let basarili = false;
+    return kuyrukla(async () => {
+      try {
+        const aid = adisyonIdRef.current;
+        if (aid == null || kayitHatasiRef.current) throw new Error('kayıt yok');
+        const r = await fetch('/api/mutfak/gonder', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ adisyonId: aid }),
+        });
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        const j = (await r.json().catch(() => ({}))) as {
+          basilan?: { istasyon: string; adet: number }[];
+        };
+        const b = j.basilan ?? [];
+        setSonGonderim(
+          b.length ? b.map((x) => `${x.istasyon}: ${x.adet} ürün`).join(' · ') : 'Gönderildi'
+        );
+        basarili = true;
+      } catch {
+        geriAl();
+        setGonderHata('Mutfağa gönderilemedi — bağlantıyı kontrol edip tekrar Gönder\'e bas.');
+      }
+    }).then(() => basarili);
+  }, [fisliMi, kuyrukla, optimistikUygula]);
+
+  // Masadan çıkarken gönderilmemiş fişli ürün varsa uyar (unutulan sipariş olmasın).
+  // devam: kullanıcı "Göndermeden çık" / "Gönder ve çık" deyince yapılacak gezinme.
+  const cikisDevamRef = useRef<(() => void) | null>(null);
+  const cikisIste = useCallback(
+    (devam: () => void) => {
+      const bekleyen = kalemlerRef.current.some((k) => fisliMi(k) && gonderilmemisAdet(k) > 0);
+      if (!bekleyen) return devam();
+      cikisDevamRef.current = devam;
+      setModal('gonderUyari');
+    },
+    [fisliMi]
+  );
+
   const pay = kisiSayisi > 0 ? optToplam / kisiSayisi : 0;
 
   return (
@@ -849,8 +962,10 @@ export function AdisyonClient({
               // ekranda kal ki uyarı banner'ı görünsün (sessiz veri kaybı olmasın).
               await kuyrukBitir();
               if (kayitHatasiRef.current) return;
-              salonOzetiYaz();
-              router.push('/adisyon');
+              cikisIste(() => {
+                salonOzetiYaz();
+                router.push('/adisyon');
+              });
             }}
             disabled={islem}
             className="rounded-lg border border-slate-700 px-3 py-1.5 text-sm text-slate-300 hover:bg-slate-800 disabled:opacity-50"
@@ -890,6 +1005,33 @@ export function AdisyonClient({
             onEkle={hizliEkle}
           />
         </div>
+
+        {/* Mutfağa Gönder — fişli istasyona (Fırın yazıcısı) gidecek, henüz
+            basılmamış ürün varsa görünür. Tüm ekranlarda menünün hemen altında. */}
+        {gonderHata && (
+          <div className="shrink-0 bg-rose-600 px-4 py-1.5 text-center text-xs font-semibold text-white">
+            ⚠ {gonderHata}
+          </div>
+        )}
+        {bekleyenFis.adet > 0 ? (
+          <button
+            type="button"
+            onClick={() => void mutfagaGonder()}
+            className="flex shrink-0 items-center justify-center gap-2 border-t border-orange-400/40 bg-orange-600 px-4 py-3 text-base font-bold text-white transition-colors hover:bg-orange-500 active:bg-orange-700"
+          >
+            <span className="text-lg leading-none">🖨</span>
+            {bekleyenFis.istasyonlar.join(' + ')} · Gönder
+            <span className="rounded-full bg-white/25 px-2 py-0.5 text-sm tabular-nums">
+              {bekleyenFis.adet}
+            </span>
+          </button>
+        ) : (
+          sonGonderim && (
+            <div className="shrink-0 border-t border-emerald-500/30 bg-emerald-500/10 px-4 py-1.5 text-center text-xs font-semibold text-emerald-300">
+              ✓ Yazıcıya gönderildi — {sonGonderim}
+            </div>
+          )
+        )}
 
         {/* Mobil: alt özet çubuğu — dokununca Hesap modalını açar */}
         <button
@@ -1590,6 +1732,51 @@ export function AdisyonClient({
               className="w-full rounded-lg bg-emerald-600 py-2.5 font-semibold text-white hover:bg-emerald-500"
             >
               🖨 Yazdır
+            </button>
+          </div>
+        </ModalKabuk>
+      )}
+
+      {/* MODAL: Gönderilmemiş fişli ürünle masadan çıkış uyarısı */}
+      {modal === 'gonderUyari' && (
+        <ModalKabuk baslik="Gönderilmemiş sipariş" onClose={() => setModal(null)}>
+          <p className="mb-3 text-sm text-slate-300">
+            <b className="text-orange-300">
+              {bekleyenFis.istasyonlar.join(' + ')} · {bekleyenFis.adet} ürün
+            </b>{' '}
+            henüz yazıcıya gönderilmedi. Göndermeden çıkarsan fiş basılmaz.
+          </p>
+          <div className="flex flex-col gap-2">
+            <button
+              onClick={() => {
+                const devam = cikisDevamRef.current;
+                setModal(null);
+                // Gönder kuyruğa girer; bitmesini bekleyip çık (sayfa değişince
+                // istek yarıda kalmasın).
+                // Başarısızsa ekranda kal: hata Gönder çubuğunda görünür, sipariş unutulmaz.
+                void mutfagaGonder().then((ok) => {
+                  if (ok) devam?.();
+                });
+              }}
+              className="w-full rounded-lg bg-orange-600 py-2.5 font-bold text-white hover:bg-orange-500"
+            >
+              🖨 Gönder ve çık
+            </button>
+            <button
+              onClick={() => {
+                const devam = cikisDevamRef.current;
+                setModal(null);
+                devam?.();
+              }}
+              className="w-full rounded-lg border border-slate-600 py-2.5 font-semibold text-slate-200 hover:bg-slate-800"
+            >
+              Göndermeden çık
+            </button>
+            <button
+              onClick={() => setModal(null)}
+              className="w-full rounded-lg py-2 text-sm text-slate-400 hover:bg-slate-800"
+            >
+              Vazgeç
             </button>
           </div>
         </ModalKabuk>
