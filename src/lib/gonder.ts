@@ -1,0 +1,222 @@
+// "Gönder" — SUNUCU. Garsonun taslak sepeti (henüz kaydedilmemiş ürünler) TEK
+// istekte yazılır ve fiş basan istasyonlara (paket sistemi → yazıcı) gider.
+//
+// Akış (/api/adisyon/gonder):
+//   1) Transaction: idempotency anahtarı (Gonderim) + taslak kalemler + toplam
+//      + fiş işaretleri (gonderilenAdet) + fiş giden kutusu (FisGiden) — hepsi
+//      birlikte ya da hiç.
+//   2) Fiş paket sistemine iletilir. Ulaşılamazsa YALNIZ fiş işaretleri geri
+//      alınır: ürünler kayıtlı kalır, "basılmadı" sayılır, sonraki Gönder basar.
+//
+// Eski /api/mutfak/gonder (geriye uyum) da 1'in fiş kısmını + 2'yi kullanır.
+
+import type { Prisma } from '@prisma/client';
+import { db } from '@/lib/db';
+import { fisIstasyonuBul, gonderilmemisAdet, type FisIstasyonu } from '@/lib/mutfak';
+import { istektenPorsiyon, kayittanPorsiyon, porsiyonFiyat, yarimMi } from '@/lib/porsiyon';
+import {
+  bekleyenFisleriIlet,
+  fisBasligi,
+  fisKalemi,
+  type FisGovdesi,
+  type IstasyonFisi,
+} from '@/lib/paket-fis';
+
+// ─── Taslak kalemleri yaz ────────────────────────────────────────────────
+
+export type TaslakGirdi = {
+  urunId: string;
+  urunAd: string;
+  birimFiyat: number; // TAM porsiyon fiyatı (porsiyon burada çarpılır)
+  adet: number;
+  porsiyon: number;
+  ikram: boolean;
+  not: string | null;
+};
+
+// İstek gövdesindeki bir kalemi doğrular; geçersizse null.
+export function taslakGirdisi(x: unknown): TaslakGirdi | null {
+  if (!x || typeof x !== 'object') return null;
+  const o = x as Record<string, unknown>;
+  if (typeof o.urunId !== 'string' || !o.urunId) return null;
+  if (typeof o.urunAd !== 'string' || !o.urunAd) return null;
+  if (typeof o.birimFiyat !== 'number' || !(o.birimFiyat >= 0)) return null;
+  const adet = Number(o.adet);
+  if (!Number.isInteger(adet) || adet < 1 || adet > 999) return null;
+  const not = typeof o.not === 'string' && o.not.trim() ? o.not.trim().slice(0, 300) : null;
+  return {
+    urunId: o.urunId,
+    urunAd: o.urunAd,
+    birimFiyat: o.birimFiyat,
+    adet,
+    porsiyon: istektenPorsiyon(o),
+    ikram: o.ikram === true,
+    not,
+  };
+}
+
+// Kalemleri adisyona yazar. Sade satır (tam porsiyon, notsuz, ikramsız, açık,
+// birleştirmeden gelmemiş) varsa adedi artar — "5 lahmacun" tek satırda ×5.
+// Artan adet "gönderilmemiş" kalır (gonderilenAdet değişmez) → fiş farkı basar.
+// fiyat: menüde varsa GÜNCEL menü fiyatı (istemcideki eski sayfa fiyatı değil).
+export async function taslakKalemleriYaz(
+  tx: Prisma.TransactionClient,
+  adisyonId: number,
+  kalemler: TaslakGirdi[],
+  menuFiyat: (urunId: string) => number | undefined
+): Promise<void> {
+  for (const k of kalemler) {
+    const tam = menuFiyat(k.urunId) ?? k.birimFiyat;
+    const sadeMi = k.porsiyon === 1 && !k.not && !k.ikram;
+    // DİKKAT: "not" alanı Prisma where'de rezerve operatörle çakışır → filtreyi
+    // where'e koyma, çekip JS'te `not === null` uygula (motor paniğini önler).
+    const sade = sadeMi
+      ? (
+          await tx.adisyonKalem.findMany({
+            where: {
+              adisyonId,
+              urunId: k.urunId,
+              porsiyon: 1,
+              yarim: false, // eski yarım kayıtlarda porsiyon=1 kalmış olabilir
+              ikram: false,
+              durum: 'acik',
+              kaynakMasa: null,
+            },
+          })
+        ).find((r) => r.not === null) ?? null
+      : null;
+
+    if (sade) {
+      await tx.adisyonKalem.update({
+        where: { id: sade.id },
+        data: {
+          adet: sade.adet + k.adet, // satırın kilitli fiyatı korunur
+          // Özellik öncesi satır (null = tamamı basılmış): eski adedi sabitle.
+          ...(sade.gonderilenAdet === null ? { gonderilenAdet: sade.adet } : {}),
+        },
+      });
+    } else {
+      await tx.adisyonKalem.create({
+        data: {
+          adisyonId,
+          urunId: k.urunId,
+          urunAd: k.urunAd,
+          birimFiyat: porsiyonFiyat(tam, k.porsiyon),
+          adet: k.adet,
+          porsiyon: k.porsiyon,
+          yarim: yarimMi(k.porsiyon),
+          ikram: k.ikram,
+          not: k.not,
+          gonderilenAdet: 0, // fiş aynı istekte basılır (fisHazirla)
+        },
+      });
+    }
+  }
+}
+
+// ─── Fiş: işaretle + giden kutusu ────────────────────────────────────────
+
+export type FisIsareti = { id: number; onceki: number | null; yeni: number };
+export type FisHazirlik = { satirId: number | null; isaretler: FisIsareti[] };
+
+// Adisyonun fişli istasyonlara giden kalemlerinden HENÜZ BASILMAMIŞ adetleri
+// istasyon başına TEK fişte giden kutusuna (FisGiden) koyar ve satırları
+// "basıldı" işaretler. Koşullu updateMany: iki istek aynı anda gelirse satırı
+// yalnız biri alır. Transaction içinde çağrılmalı. null = adisyon yok.
+export async function fisHazirla(
+  tx: Prisma.TransactionClient,
+  adisyonId: number,
+  istasyonlar: readonly FisIstasyonu[],
+  katMap: ReadonlyMap<string, string>
+): Promise<FisHazirlik | null> {
+  const a = await tx.adisyon.findUnique({
+    where: { id: adisyonId },
+    select: {
+      tip: true,
+      etiket: true,
+      masa: { select: { ad: true } },
+      kalemler: { orderBy: { id: 'asc' } },
+    },
+  });
+  if (!a) return null;
+
+  const fisler = new Map<string, IstasyonFisi>();
+  const isaretler: FisIsareti[] = [];
+  // Bu istasyona bu adisyondan daha önce bir şey basıldı mı → EK SİPARİŞ.
+  const dahaOnce = new Set<string>();
+
+  for (const k of a.kalemler) {
+    const ist = fisIstasyonuBul(istasyonlar, k.urunId, katMap.get(k.urunId));
+    if (!ist) continue; // fiş basmayan istasyon (örn. Izgara) → yalnız mutfak ekranı
+    if ((k.gonderilenAdet ?? k.adet) > 0) dahaOnce.add(ist.id);
+
+    const fark = gonderilmemisAdet(k);
+    if (fark <= 0) continue;
+    const { count } = await tx.adisyonKalem.updateMany({
+      where: { id: k.id, adet: k.adet, gonderilenAdet: k.gonderilenAdet },
+      data: { gonderilenAdet: k.adet },
+    });
+    if (count !== 1) continue; // başka cihaz az önce gönderdi / satır değişti
+    isaretler.push({ id: k.id, onceki: k.gonderilenAdet, yeni: k.adet });
+
+    const f = fisler.get(ist.id) ?? { istasyonId: ist.id, tur: 'siparis', kalemler: [] };
+    fisler.set(ist.id, f);
+    f.kalemler.push(fisKalemi({ ...k, adet: fark, porsiyon: kayittanPorsiyon(k) }));
+  }
+  if (fisler.size === 0) return { satirId: null, isaretler };
+
+  for (const f of fisler.values()) if (dahaOnce.has(f.istasyonId)) f.tur = 'ek';
+  const govde: FisGovdesi = {
+    ...fisBasligi(a),
+    zaman: new Date().toISOString(),
+    fisler: [...fisler.values()],
+  };
+  const satir = await tx.fisGiden.create({
+    data: {
+      govde: govde as unknown as Prisma.InputJsonValue,
+      ozet: `${govde.masa} · gönder`,
+    },
+  });
+  return { satirId: satir.id, isaretler };
+}
+
+export type Yazdirma =
+  | { durum: 'basildi'; basilan: { istasyon: string; adet: number }[] }
+  | { durum: 'bos' } // basılacak fişli ürün yoktu
+  | { durum: 'yok' } // fiş basan istasyon tanımlı değil
+  | { durum: 'hata'; hata: string };
+
+// Hazırlanan fişi paket sistemine iletir. İletilemezse fiş satırını siler ve
+// işaretleri geri alır → ürünler "basılmadı" kalır, sonraki Gönder yeniden basar.
+export async function fisIlet(h: FisHazirlik): Promise<Yazdirma> {
+  if (h.satirId === null) return { durum: 'bos' };
+
+  // Önce bekleyen (önceki iptal vb.) sonra bu fiş — sırayla.
+  const iletilen = await bekleyenFisleriIlet();
+  const sonuc = iletilen.get(h.satirId);
+  if (sonuc) {
+    return {
+      durum: 'basildi',
+      basilan: sonuc.basilan.map((b) => ({ istasyon: b.ad, adet: b.adet })),
+    };
+  }
+
+  // İletilemedi → geri al. Satırı silebildiysek bizimdi; silemediysek başka bir
+  // istek onu az önce iletti (basılmış say).
+  const geriAlindi = await db.$transaction(async (tx) => {
+    const { count } = await tx.fisGiden.deleteMany({ where: { id: h.satirId! } });
+    if (count === 0) return false;
+    for (const x of h.isaretler) {
+      await tx.adisyonKalem.updateMany({
+        where: { id: x.id, gonderilenAdet: x.yeni },
+        data: { gonderilenAdet: x.onceki },
+      });
+    }
+    return true;
+  });
+  if (!geriAlindi) return { durum: 'basildi', basilan: [] };
+  return {
+    durum: 'hata',
+    hata: 'Fiş yazıcıya iletilemedi — internet bağlantısını kontrol edip tekrar Gönder\'e bas.',
+  };
+}

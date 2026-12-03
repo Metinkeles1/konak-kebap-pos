@@ -166,6 +166,18 @@ model Iptal {
   @@index([zaman]) // gün sonu iptal raporu için
 }
 
+// "Gönder" isteklerinin idempotency kaydı. Garsonun taslak sepeti tek istekte
+// (/api/adisyon/gonder) yazılır; ağ koparsa istemci AYNI anahtarla tekrar dener.
+// Anahtar burada varsa kalemler İKİNCİ KEZ yazılmaz (çift ürün / çift fiş olmaz).
+// Kalemlerle aynı transaction'da yazılır. 2 günden eski satırlar temizlenir.
+model Gonderim {
+  anahtar   String   @id // istemcinin ürettiği UUID
+  adisyonId Int
+  olusturma DateTime @default(now())
+
+  @@index([olusturma])
+}
+
 // Paket sistemine (take-away-system → kasa programı → istasyon yazıcısı) giden
 // fiş — "giden kutusu". İstasyon fişi POS'ta basılmaz; paket sisteminin
 // /api/pos/fis ucuna yollanır. Satır, kalem değişikliğiyle AYNI transaction'da

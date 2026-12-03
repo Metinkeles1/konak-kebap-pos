@@ -30,6 +30,8 @@ import type {
   SalonOzet,
 } from '@/lib/types';
 import { MasaKart } from '@/components/MasaKart';
+import { TaslakRozeti } from '@/components/TaslakRozeti';
+import { anahtarGelal } from '@/lib/taslak';
 import { SabitEleman } from '@/components/SabitEleman';
 import { Yukleniyor } from '@/components/Yukleniyor';
 import {
@@ -251,7 +253,8 @@ export function SalonClient({ initial }: { initial: SalonOzet | null }) {
       vurgula(v);
       const m = snap?.bolgeler.flatMap((b) => b.masalar).find((mm) => mm.id === v);
       if (m?.adisyon) {
-        pinRef.current = { masaId: v, ozet: m.adisyon, bitis: Date.now() + 4000 };
+        // Taslak çıkışta arka planda gönderilir (tipik <1 sn; yavaş ağda birkaç sn).
+        pinRef.current = { masaId: v, ozet: m.adisyon, bitis: Date.now() + 8000 };
       }
     }
     refetch();
@@ -1415,8 +1418,9 @@ function GelalPanel({
             <button
               key={g.id}
               onClick={() => onAc(g.id)}
-              className="flex flex-col gap-2 rounded-2xl border border-amber-500/30 bg-linear-to-br from-amber-500/10 to-slate-900/40 p-3 text-left transition-transform hover:scale-[1.03] hover:border-amber-400/60"
+              className="relative flex flex-col gap-2 rounded-2xl border border-amber-500/30 bg-linear-to-br from-amber-500/10 to-slate-900/40 p-3 text-left transition-transform hover:scale-[1.03] hover:border-amber-400/60"
             >
+              <TaslakRozeti anahtar={anahtarGelal(g.id)} now={now} />
               <div className="flex items-center justify-between">
                 <span className="text-base font-bold text-amber-200">{g.etiket}</span>
                 {g.kismiOdeme && (

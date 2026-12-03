@@ -4,6 +4,8 @@ import { memo, type CSSProperties } from 'react';
 import type { MasaOzet } from '@/lib/types';
 import { CHAIR, sekilBilgi } from '@/lib/kroki';
 import { gecenDakika, gecenSure, para } from '@/lib/format';
+import { anahtarMasa } from '@/lib/taslak';
+import { TaslakRozeti } from './TaslakRozeti';
 
 const UZUN_DK = 120; // 2 saatten uzun açık masa = uyarı
 
@@ -85,6 +87,10 @@ export const MasaKart = memo(function MasaKart({
           <span key={i} style={st} />
         ))}
       </div>
+
+      {/* Gönderilmemiş sipariş / gönderiliyor / hata — bu cihaz + diğer cihazlar.
+          Masa üstü kutusu overflow-hidden olduğu için onun DIŞINDA. */}
+      <TaslakRozeti anahtar={anahtarMasa(masa.id)} now={now} />
 
       {/* Masa üstü */}
       <div

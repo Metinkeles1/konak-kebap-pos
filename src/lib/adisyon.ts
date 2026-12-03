@@ -33,6 +33,7 @@ export type IptalKaydi = {
   urunAd: string;
   adet: number;
   tutar: number;
+  sebep: string | null;
   zaman: string;
 };
 
@@ -62,24 +63,28 @@ export type AdisyonDetay = {
   iptaller: IptalKaydi[]; // bu adisyonda iptal edilen kalemler
 };
 
+// DB satırı → istemci kalemi (Decimal → number). Masa ekranı yüklemesi ve
+// "Gönder" cevabı (/api/adisyon/gonder) aynı eşlemeyi kullanır.
+export function kalemDetayi(k: Prisma.AdisyonKalemGetPayload<object>): KalemDetay {
+  return {
+    id: k.id,
+    urunId: k.urunId,
+    urunAd: k.urunAd,
+    birimFiyat: Number(k.birimFiyat),
+    adet: k.adet,
+    porsiyon: kayittanPorsiyon(k),
+    ikram: k.ikram,
+    durum: k.durum,
+    kaynakMasa: k.kaynakMasa,
+    not: k.not,
+    gonderilenAdet: k.gonderilenAdet,
+  };
+}
+
 // Yüklenmiş bir adisyon kaydından (veya null) hesap/kalem/iptal alanlarını çıkarır.
 // masaId/masaAd/tip çağıran tarafça eklenir (masa vs gel-al farkı).
 function ortakDetay(a: AdisyonKayit | null) {
-  const kalemler: KalemDetay[] = a
-    ? a.kalemler.map((k) => ({
-        id: k.id,
-        urunId: k.urunId,
-        urunAd: k.urunAd,
-        birimFiyat: Number(k.birimFiyat),
-        adet: k.adet,
-        porsiyon: kayittanPorsiyon(k),
-        ikram: k.ikram,
-        durum: k.durum,
-        kaynakMasa: k.kaynakMasa,
-        not: k.not,
-        gonderilenAdet: k.gonderilenAdet,
-      }))
-    : [];
+  const kalemler: KalemDetay[] = a ? a.kalemler.map(kalemDetayi) : [];
 
   const odenenTutar = a ? Number(a.odenenTutar) : 0;
   const indirim = a ? Number(a.indirim) : 0;
@@ -103,6 +108,7 @@ function ortakDetay(a: AdisyonKayit | null) {
         urunAd: i.urunAd,
         adet: i.adet,
         tutar: Number(i.tutar),
+        sebep: i.sebep,
         zaman: i.zaman.toISOString(),
       }))
     : [];

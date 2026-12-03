@@ -38,6 +38,9 @@ import {
 export async function POST(req: Request) {
   const govde = await req.json();
   const { kalemId, sil, birimFiyat, adet, ikram, not } = govde;
+  // İptal sebebi (gönderilmiş ürün silinirken garson seçer) — rapor/denetim için.
+  const sebep =
+    typeof govde.sebep === 'string' && govde.sebep.trim() ? govde.sebep.trim().slice(0, 100) : null;
 
   if (typeof kalemId !== 'number') {
     return NextResponse.json({ error: 'geçersiz veri' }, { status: 400 });
@@ -131,6 +134,7 @@ export async function POST(req: Request) {
           urunAd: kalem.urunAd,
           adet: kalem.adet,
           tutar: kalem.ikram ? 0 : Number(kalem.birimFiyat) * kalem.adet,
+          sebep,
         },
       });
       await tx.adisyonKalem.delete({ where: { id: kalemId } });

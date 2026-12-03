@@ -7,6 +7,10 @@ import { toplamYenidenHesapla } from '@/lib/hesap';
 import { tetikle } from '@/lib/pusher-server';
 import { SALON_KANAL, OLAY_MASA, MUTFAK_KANAL, OLAY_MUTFAK } from '@/lib/realtime';
 
+// GERİYE UYUM: güncel istemci bunu ÇAĞIRMAZ — ürünler taslakta birikir ve
+// "Gönder" ile tek istekte /api/adisyon/gonder'e gider. Deploy öncesi açık kalmış
+// eski tablet sekmeleri için duruyor; tüm cihazlar yenilenince silinebilir.
+//
 // Adisyona kalem ekle. Porsiyon (½ / 1 / 1½) fiyatı çarpar: birimFiyat tam
 // porsiyon fiyatı olarak gelir, satıra tam × porsiyon kilitlenir (SETUP §8).
 // adisyonId yoksa masaId ile gelinir: boş masanın İLK ürünü adisyonu AYNI

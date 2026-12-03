@@ -23,4 +23,6 @@ export {
   MUTFAK_KANAL,
   OLAY_MUTFAK,
   OLAY_MUTFAK_IPTAL,
+  TASLAK_KANAL,
+  OLAY_TASLAK,
 } from './realtime';
