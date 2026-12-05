@@ -86,20 +86,36 @@ export const fisIstasyonlariTaze = istasyonlariCek;
 // ─── Fiş isteği (take-away-system posTickets.ts ile aynı sözleşme) ──────────
 
 export type FisTur = 'siparis' | 'ek' | 'iptal' | 'degisiklik';
-export type FisKalemi = { adet: number; ad: string; notlar: string[]; kaynak?: string };
+export type FisKalemi = {
+  adet: number;
+  ad: string;
+  porsiyon?: string; // "1,5 Porsiyon" · "Yarım" — fişte adın altına ayrı satır
+  notlar: string[];
+  kaynak?: string;
+};
 export type IstasyonFisi = {
   istasyonId: string;
   tur: FisTur;
   kalemler: FisKalemi[]; // değişiklikte ESKİ hali
   yeni?: FisKalemi[]; // yalnız değişiklikte
 };
-export type FisGovdesi = { kaynak: string; masa: string; zaman: string; fisler: IstasyonFisi[] };
+// Masanın fiş basmayan istasyonlarda (Izgara…) hazırlanan ürünleri — sipariş
+// fişlerinin altına "IZGARAYI BEKLE" kutusuyla basılır (usta hazırlamaz, bekler).
+export type BirlikteGrup = { ad: string; kalemler: FisKalemi[] };
+export type FisGovdesi = {
+  kaynak: string;
+  masa: string;
+  zaman: string;
+  fisler: IstasyonFisi[];
+  birlikte?: BirlikteGrup[];
+};
 export type FisSonucu = {
   basilan: { istasyonId: string; ad: string; adet: number }[];
   atlanan: string[];
 };
 
-// DB satırından fiş kalemi: porsiyon adla birlikte, not çiplere bölünmüş.
+// DB satırından fiş kalemi: porsiyon AYRI alan (ad uzayıp kenardan taşmasın,
+// fişte ürünün altına büyük harfle basılır), not çiplere bölünmüş.
 export function fisKalemi(k: {
   adet: number;
   urunAd: string;
@@ -110,7 +126,8 @@ export function fisKalemi(k: {
   const p = porsiyonEtiket(k.porsiyon);
   return {
     adet: k.adet,
-    ad: p ? `${k.urunAd} (${p})` : k.urunAd,
+    ad: k.urunAd,
+    ...(p ? { porsiyon: p } : {}),
     notlar: (k.not ?? '')
       .split(',')
       .map((s) => s.trim())

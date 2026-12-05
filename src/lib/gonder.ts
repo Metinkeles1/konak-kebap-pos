@@ -12,13 +12,23 @@
 
 import type { Prisma } from '@prisma/client';
 import { db } from '@/lib/db';
-import { fisIstasyonuBul, gonderilmemisAdet, type FisIstasyonu } from '@/lib/mutfak';
+import {
+  fisIstasyonuBul,
+  gonderilmemisAdet,
+  istasyonBul,
+  ISTASYON_SIRA,
+  ISTASYONLAR,
+  mutfagaGider,
+  type FisIstasyonu,
+} from '@/lib/mutfak';
 import { istektenPorsiyon, kayittanPorsiyon, porsiyonFiyat, yarimMi } from '@/lib/porsiyon';
 import {
   bekleyenFisleriIlet,
   fisBasligi,
   fisKalemi,
+  type BirlikteGrup,
   type FisGovdesi,
+  type FisKalemi,
   type IstasyonFisi,
 } from '@/lib/paket-fis';
 
@@ -166,10 +176,13 @@ export async function fisHazirla(
   if (fisler.size === 0) return { satirId: null, isaretler };
 
   for (const f of fisler.values()) if (dahaOnce.has(f.istasyonId)) f.tur = 'ek';
+  const simdi = new Date();
+  const birlikte = birlikteCikacaklar(a.kalemler, istasyonlar, katMap, simdi.getTime());
   const govde: FisGovdesi = {
     ...fisBasligi(a),
-    zaman: new Date().toISOString(),
+    zaman: simdi.toISOString(),
     fisler: [...fisler.values()],
+    ...(birlikte.length ? { birlikte } : {}),
   };
   const satir = await tx.fisGiden.create({
     data: {
@@ -178,6 +191,44 @@ export async function fisHazirla(
     },
   });
   return { satirId: satir.id, isaretler };
+}
+
+// Masanın fiş BASMAYAN istasyonlarda (örn. Izgara — yalnız mutfak ekranı) hâlâ
+// hazırlanan ürünleri. Fırın fişinin altına "IZGARAYI BEKLE" kutusuyla
+// basılır: lahmacun kebabı bekleyip onunla sıcak çıksın. "Hâlâ hazırlanıyor" =
+// mutfak ekranındaki kuralın aynısı (eklendikten sonra istasyonun ekranDk'sı
+// dolmadı) — ekranla fiş aynı şeyi söyler. Fiş basan istasyonların ürünleri
+// buraya girmez: aynı gönderimdeyse kendi fişleri zaten "birlikte" listelenir.
+function birlikteCikacaklar(
+  kalemler: {
+    urunId: string;
+    urunAd: string;
+    adet: number;
+    porsiyon: number;
+    yarim: boolean;
+    not: string | null;
+    zaman: Date;
+    mutfakDurum: string | null;
+  }[],
+  istasyonlar: readonly FisIstasyonu[],
+  katMap: ReadonlyMap<string, string>,
+  simdi: number
+): BirlikteGrup[] {
+  const gruplar = new Map<string, FisKalemi[]>();
+  for (const k of kalemler) {
+    const kat = katMap.get(k.urunId);
+    if (!mutfagaGider(kat) || k.mutfakDurum === 'alindi') continue;
+    if (fisIstasyonuBul(istasyonlar, k.urunId, kat)) continue;
+    const ist = istasyonBul(kat);
+    if (!ist || simdi - k.zaman.getTime() >= ist.ekranDk * 60_000) continue;
+    const liste = gruplar.get(ist.key) ?? [];
+    gruplar.set(ist.key, liste);
+    liste.push(fisKalemi({ ...k, porsiyon: kayittanPorsiyon(k) }));
+  }
+  return ISTASYON_SIRA.filter((key) => gruplar.has(key)).map((key) => ({
+    ad: ISTASYONLAR[key].ad,
+    kalemler: gruplar.get(key)!,
+  }));
 }
 
 export type Yazdirma =
