@@ -62,18 +62,7 @@ import {
   uzakAktif,
 } from '@/lib/taslak';
 
-type Modal = null | 'bol' | 'masa' | 'kalemTasi' | 'fis' | 'mutfak' | 'indirim' | 'iptal';
-
-// Gönderilmiş (mutfağa/yazıcıya gitmiş) ürün silinirken sorulan sebep —
-// İptaller listesinde, geçmişte ve raporda görünür (israf/kaçak denetimi).
-const IPTAL_SEBEPLERI = [
-  'Müşteri vazgeçti',
-  'Yanlış girildi',
-  'Çok bekledi',
-  'Ürün bitti',
-  'İade / beğenilmedi',
-  'Diğer',
-];
+type Modal = null | 'bol' | 'masa' | 'kalemTasi' | 'fis' | 'mutfak' | 'indirim';
 // Ürün bazlı bölme zaten "hesaptan seç + Öde" ile yapılır; Böl modalı yalnızca
 // modal gerektiren iki yöntem içindir.
 type BolYontem = 'esit' | 'serbest';
@@ -586,9 +575,9 @@ export function AdisyonClient({
 
   // Kalemi sil (sepet satırındaki × ve düzenleme popover'ı bunu kullanır).
   //  · Taslak satır: mutfağa gitmedi → serbestçe, iz bırakmadan silinir.
-  //  · Kayıtlı (gönderilmiş) satır: İPTAL sayılır → sebep sorulur (iptalOnayla).
+  //  · Kayıtlı (gönderilmiş) satır: soru sormadan İPTAL kaydı düşülerek silinir
+  //    (İptaller listesinde/geçmişte iz kalır).
   // Ödenmiş kalem ve uçuştaki taslak satır silinemez.
-  const [iptalKalem, setIptalKalem] = useState<KalemDetay | null>(null);
   function kalemSil(k: KalemDetay) {
     if (k.durum !== 'acik') return;
     setHata(null);
@@ -598,15 +587,10 @@ export function AdisyonClient({
       }
       return;
     }
-    setIptalKalem(k);
-    setModal('iptal');
+    iptalEt(k);
   }
 
-  function iptalOnayla(sebep: string) {
-    const k = iptalKalem;
-    setIptalKalem(null);
-    setModal(null);
-    if (!k) return;
+  function iptalEt(k: KalemDetay) {
     // Local'den ANINDA kalk + İptaller listesine düş.
     optimistikUygula({ tip: 'sil', id: k.id });
     iptalEkle({
@@ -614,14 +598,14 @@ export function AdisyonClient({
       urunAd: k.urunAd,
       adet: k.adet,
       tutar: k.ikram ? 0 : k.birimFiyat * k.adet,
-      sebep,
+      sebep: null,
       zaman: new Date().toISOString(),
     });
     kalemMutasyonu(taslakAnahtari, async () => {
       const r = await fetch('/api/kalem/guncelle', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ kalemId: k.id, sil: true, sebep }),
+        body: JSON.stringify({ kalemId: k.id, sil: true }),
       });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       if ((await r.json().catch(() => ({})))?.kapandi) adisyonKapandi();
@@ -1734,45 +1718,6 @@ export function AdisyonClient({
               🖨 Yazdır
             </button>
           </div>
-        </ModalKabuk>
-      )}
-
-      {/* MODAL: Gönderilmiş ürünün iptali — sebep zorunlu (denetim/rapor) */}
-      {modal === 'iptal' && iptalKalem && (
-        <ModalKabuk
-          baslik="Ürünü iptal et"
-          onClose={() => {
-            setIptalKalem(null);
-            setModal(null);
-          }}
-        >
-          <p className="mb-3 text-sm text-slate-300">
-            <b className="text-rose-300">
-              {iptalKalem.urunAd}
-              {iptalKalem.adet > 1 && ` ×${iptalKalem.adet}`}
-            </b>{' '}
-            mutfağa gönderilmişti. İptal sebebini seç:
-          </p>
-          <div className="grid grid-cols-2 gap-2">
-            {IPTAL_SEBEPLERI.map((sb) => (
-              <button
-                key={sb}
-                onClick={() => iptalOnayla(sb)}
-                className="rounded-lg border border-rose-500/40 px-2 py-2.5 text-sm font-semibold text-rose-200 hover:bg-rose-500/10"
-              >
-                {sb}
-              </button>
-            ))}
-          </div>
-          <button
-            onClick={() => {
-              setIptalKalem(null);
-              setModal(null);
-            }}
-            className="mt-3 w-full rounded-lg py-2 text-sm text-slate-400 hover:bg-slate-800"
-          >
-            Vazgeç
-          </button>
         </ModalKabuk>
       )}
 

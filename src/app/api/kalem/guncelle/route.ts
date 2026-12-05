@@ -38,7 +38,7 @@ import {
 export async function POST(req: Request) {
   const govde = await req.json();
   const { kalemId, sil, birimFiyat, adet, ikram, not } = govde;
-  // İptal sebebi (gönderilmiş ürün silinirken garson seçer) — rapor/denetim için.
+  // İptal sebebi — isteğe bağlı (garson ekranı artık sormuyor; gelirse kaydedilir).
   const sebep =
     typeof govde.sebep === 'string' && govde.sebep.trim() ? govde.sebep.trim().slice(0, 100) : null;
 
