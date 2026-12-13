@@ -1,5 +1,6 @@
 // "Gönder" — SUNUCU. Garsonun taslak sepeti (henüz kaydedilmemiş ürünler) TEK
-// istekte yazılır ve fiş basan istasyonlara (paket sistemi → yazıcı) gider.
+// istekte yazılır; garson fiş butonuna bastıysa (fis: true) basılmamış ürünler
+// fiş basan istasyonlara (paket sistemi → yazıcı) da gider. Düz kayıt fiş basmaz.
 //
 // Akış (/api/adisyon/gonder):
 //   1) Transaction: idempotency anahtarı (Gonderim) + taslak kalemler + toplam
@@ -117,7 +118,7 @@ export async function taslakKalemleriYaz(
           yarim: yarimMi(k.porsiyon),
           ikram: k.ikram,
           not: k.not,
-          gonderilenAdet: 0, // fiş aynı istekte basılır (fisHazirla)
+          gonderilenAdet: 0, // basılmadı; fiş istenince fisHazirla basar
         },
       });
     }
@@ -268,6 +269,6 @@ export async function fisIlet(h: FisHazirlik): Promise<Yazdirma> {
   if (!geriAlindi) return { durum: 'basildi', basilan: [] };
   return {
     durum: 'hata',
-    hata: 'Fiş yazıcıya iletilemedi — internet bağlantısını kontrol edip tekrar Kaydet\'e bas.',
+    hata: 'Fiş yazıcıya iletilemedi — internet bağlantısını kontrol edip fiş butonuna tekrar bas.',
   };
 }

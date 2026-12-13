@@ -19,9 +19,14 @@ import { olcumBaslat } from '@/lib/olcum';
 import { tetikle } from '@/lib/pusher-server';
 import { SALON_KANAL, OLAY_MASA, MUTFAK_KANAL, OLAY_MUTFAK } from '@/lib/realtime';
 
-// GÖNDER — garsonun taslak sepetini TEK istekte kaydeder ve fişi basar.
+// GÖNDER — garsonun taslak sepetini TEK istekte kaydeder; istenirse fişi basar.
 //
-// Gövde: { anahtar, masaId? | adisyonId?, kalemler: TaslakGirdi[] }
+// Gövde: { anahtar, masaId? | adisyonId?, kalemler: TaslakGirdi[], fis: boolean }
+//  · fis: true  → basılmamış ürünler istasyon yazıcısına gider (fiş butonu).
+//         false → YALNIZ kayıt (Kaydet, çıkış, ödeme öncesi). Ürünler "basılmadı"
+//                 kalır, garson fiş butonuna basınca çıkar.
+//         yok   → deploy öncesi açık kalmış eski sekme: ayrı fiş butonu olmadığı
+//                 için eskisi gibi basar (sayfa yenilenince düzelir).
 //  · anahtar: istemcinin bu gönderim için ürettiği UUID. Ağ koparsa istemci AYNI
 //    anahtarla tekrar dener; anahtar Gonderim tablosunda varsa kalemler ikinci
 //    kez yazılmaz (çift ürün/çift fiş yok), yalnız basılmamış fiş yeniden denenir.
@@ -62,6 +67,7 @@ export async function POST(req: Request) {
   ) {
     return NextResponse.json({ error: 'geçersiz veri' }, { status: 400 });
   }
+  const fisIste = govde?.fis !== false;
   const kalemler: TaslakGirdi[] = [];
   for (const x of hamKalemler) {
     const k = taslakGirdisi(x);
@@ -71,12 +77,15 @@ export async function POST(req: Request) {
 
   // Menü (cache'li) + fiş istasyonları (taze; Ayarlar'daki son değişiklik geçerli).
   // İstasyon listesi alınamazsa KAYIT yine yapılır, yalnız fiş basılamaz.
+  // Fiş istenmediyse paket sistemine hiç gidilmez.
   const [menu, istasyonlar] = await Promise.all([
     getMenu(),
-    fisIstasyonlariTaze().catch((e: Error) => {
-      console.error('[adisyon/gonder] istasyonlar alınamadı:', e.message);
-      return null;
-    }),
+    fisIste
+      ? fisIstasyonlariTaze().catch((e: Error) => {
+          console.error('[adisyon/gonder] istasyonlar alınamadı:', e.message);
+          return null;
+        })
+      : [],
   ]);
   const fiyatMap = new Map(menu.map((u) => [u.id, u.price]));
   const katMap = new Map(menu.map((u) => [u.id, u.category]));
@@ -134,7 +143,7 @@ export async function POST(req: Request) {
         }
 
         const fis =
-          istasyonlar && istasyonlar.length > 0
+          fisIste && istasyonlar && istasyonlar.length > 0
             ? await fisHazirla(tx, adisyonId, istasyonlar, katMap)
             : null;
         const a = await tx.adisyon.findUnique({
@@ -168,10 +177,12 @@ export async function POST(req: Request) {
 
   // Fiş iletimi (kayıt kesinleşti; yazıcı hatası kaydı geri almaz).
   let yazdirma: Yazdirma;
-  if (istasyonlar === null) {
+  if (!fisIste) {
+    yazdirma = { durum: 'bos' };
+  } else if (istasyonlar === null) {
     yazdirma = {
       durum: 'hata',
-      hata: 'Yazıcı sistemine ulaşılamadı — ürünler kaydedildi, fişi tekrar Gönder ile bas.',
+      hata: 'Yazıcı sistemine ulaşılamadı — ürünler kaydedildi, fiş butonuna tekrar bas.',
     };
   } else if (istasyonlar.length === 0) {
     yazdirma = { durum: 'yok' };

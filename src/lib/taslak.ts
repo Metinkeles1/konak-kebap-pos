@@ -4,8 +4,10 @@
 //
 // Garsonun dokunduğu ürünler sunucuya GİTMEZ; bu cihazda taslak olarak birikir
 // (anında, ağsız) ve localStorage'da saklanır (sekme/telefon kapansa da kaybolmaz).
-// "Gönder" — ya da ekrandan HER ÇIKIŞ (← Salon, geri hareketi, başka sayfa) —
-// taslağı TEK istekte /api/adisyon/gonder'e yollar: kaydet + fiş + tek yayın.
+// "Kaydet" — ya da ekrandan HER ÇIKIŞ (← Salon, geri hareketi, başka sayfa) —
+// taslağı TEK istekte /api/adisyon/gonder'e yollar: kaydet + tek yayın.
+// İstasyon fişi (Fırın) YALNIZ garson fiş butonuna basınca çıkar (fis: true);
+// kaydetme, çıkış ve ödeme öncesi kayıt asla fiş basmaz.
 //
 // Neden modül düzeyinde (React bileşeni değil): garson masadan çıkınca bileşen
 // kapanır ama gönderim ARKA PLANDA sürmeli, sonucu salonda görünmeli. Yönetici
@@ -54,7 +56,8 @@ type GonderKalem = {
 };
 
 // Uçuştaki (veya yarıda kalmış) parti: aynı anahtar + aynı içerikle tekrar denenir.
-type Giden = { anahtar: string; tids: number[]; kalemler: GonderKalem[] };
+// fis: garson fişi açıkça istedi mi (eski depo kaydında yok → istenmedi sayılır).
+type Giden = { anahtar: string; tids: number[]; kalemler: GonderKalem[]; fis?: boolean };
 
 export type MasaTaslak = {
   kalemler: TaslakKalem[];
@@ -350,7 +353,12 @@ async function partiGonder(key: string): Promise<GonderSonuc> {
   const sayac0 = mutasyonSayac.get(key) ?? 0;
   yaz(key, { ...s, durum: 'gonderiliyor', hata: null });
 
-  const r = await istekAt({ anahtar: g.anahtar, ...hedef, kalemler: g.kalemler });
+  const r = await istekAt({
+    anahtar: g.anahtar,
+    ...hedef,
+    kalemler: g.kalemler,
+    fis: g.fis === true,
+  });
   s = oku(key);
   if (!r.ok) {
     // Kalıcı hata: parti çözülür, ürünler taslakta kalır (düzeltilip yeniden gönderilir).
@@ -377,14 +385,16 @@ async function partiGonder(key: string): Promise<GonderSonuc> {
   return { ok: true, yazdirma: y };
 }
 
-function partiOlustur(key: string, zorla: boolean): boolean {
+// fis: fiş de basılsın. bosOlabilir: taslak boşken de parti aç (yalnız fiş isteği).
+function partiOlustur(key: string, fis: boolean, bosOlabilir: boolean): boolean {
   const s = oku(key);
   if (s.giden) return true;
-  if (s.kalemler.length === 0 && !zorla) return false;
+  if (s.kalemler.length === 0 && !bosOlabilir) return false;
   yaz(key, {
     ...s,
     giden: {
       anahtar: uuid(),
+      fis,
       tids: s.kalemler.map((k) => k.tid),
       kalemler: s.kalemler.map((k) => ({
         urunId: k.urunId,
@@ -400,21 +410,26 @@ function partiOlustur(key: string, zorla: boolean): boolean {
   return true;
 }
 
-// Taslağı kaydet + fişi bas. Önce yarıda kalmış parti (aynı anahtarla), sonra
-// şimdiki taslak. zorla: taslak boş olsa da basılmamış farkları yazıcıya yolla.
+// Taslağı kaydet. Önce yarıda kalmış parti (aynı anahtarla), sonra şimdiki
+// taslak. fis: basılmamış ürünleri yazıcıya da yolla (taslak boş olsa bile) —
+// yalnız garson fiş butonuna bastığında verilir.
 // sadeceGiden: yalnız yarıda kalmışı tamamla (otomatik tekrar).
 export function gonder(
   key: string,
-  opt: { zorla?: boolean; sadeceGiden?: boolean } = {}
+  opt: { fis?: boolean; sadeceGiden?: boolean } = {}
 ): Promise<GonderSonuc> {
   return kuyrukla(async (): Promise<GonderSonuc> => {
     let son: GonderSonuc | null = null;
-    if (oku(key).giden) {
+    const fis = opt.fis === true;
+    let fisGerek = fis; // yarıdaki parti fişi zaten bastıysa ikinci istek gerekmez
+    const yarida = oku(key).giden;
+    if (yarida) {
+      if (yarida.fis) fisGerek = false;
       son = await partiGonder(key);
       if (!son.ok) return son;
     }
     if (opt.sadeceGiden) return son ?? { ok: true, yazdirma: null };
-    if (!partiOlustur(key, !!opt.zorla && !son)) return son ?? { ok: true, yazdirma: null };
+    if (!partiOlustur(key, fis, fisGerek)) return son ?? { ok: true, yazdirma: null };
     return partiGonder(key);
   });
 }
@@ -443,23 +458,23 @@ export function ekranAcildi(key: string) {
 }
 
 // Masa ekranından çıkıldı (← Salon, geri hareketi, başka sayfa): bekleyen her
-// şey ARKA PLANDA gönderilir — garson beklemez, unutulan sipariş olmaz.
+// ürün ARKA PLANDA kaydedilir — garson beklemez, unutulan sipariş olmaz. Fiş basılmaz.
 // setTimeout: React StrictMode'un sahte kapat-aç'ı ve aynı masanın hemen
 // yeniden açılması gönderim tetiklemesin.
-export function ekranKapandi(key: string, zorla: boolean) {
+export function ekranKapandi(key: string) {
   acikEkran.set(key, Math.max(0, (acikEkran.get(key) ?? 1) - 1));
   setTimeout(() => {
     if ((acikEkran.get(key) ?? 0) > 0) return;
     const s = oku(key);
-    if (s.kalemler.length || s.giden || zorla) void gonder(key, { zorla });
+    if (s.kalemler.length || s.giden) void gonder(key);
   }, 0);
 }
 
 // Sayfa kapanıyor (sekme kapatma, tarayıcıdan çıkış): keepalive ile yolla.
 // Cevap işlenemez; parti depoda kalır ve sonraki açılışta AYNI anahtarla
 // yeniden denenir → sunucu zaten yazdıysa tekrar yazmaz.
-export function sayfaKapaniyor(key: string, zorla: boolean) {
-  if (!partiOlustur(key, zorla)) return;
+export function sayfaKapaniyor(key: string) {
+  if (!partiOlustur(key, false, false)) return;
   const s = oku(key);
   const hedef = hedefGovdesi(s.hedef);
   if (!s.giden || !hedef) return;
@@ -467,7 +482,12 @@ export function sayfaKapaniyor(key: string, zorla: boolean) {
     void fetch('/api/adisyon/gonder', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ anahtar: s.giden.anahtar, ...hedef, kalemler: s.giden.kalemler }),
+      body: JSON.stringify({
+        anahtar: s.giden.anahtar,
+        ...hedef,
+        kalemler: s.giden.kalemler,
+        fis: s.giden.fis === true,
+      }),
       keepalive: true,
     }).catch(() => {});
   } catch {

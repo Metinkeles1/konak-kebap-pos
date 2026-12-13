@@ -175,7 +175,7 @@ export function AdisyonClient({
   detay: AdisyonDetay;
   gruplar: UrunGrubu[];
   // Fiş basan istasyonlar (paket sistemi → Ayarlar → İstasyonlar), örn. Fırın.
-  // Bunlara giden ürünler "Gönder" ile o istasyonun yazıcısından basılır.
+  // Bunlara giden ürünler YALNIZ fiş butonuyla o istasyonun yazıcısından basılır.
   fisIstasyonlari: FisIstasyonu[];
 }) {
   const router = useRouter();
@@ -232,8 +232,8 @@ export function AdisyonClient({
   }, [gruplar]);
 
   // İKİ KATMANLI SEPET (POS sektöründeki "gönderilmemiş / gönderilmiş" modeli):
-  //  · TASLAK: yeni dokunulan ürünler. Ağa gitmez, anında; "Gönder" veya ekrandan
-  //    çıkış tek istekte kaydeder + fişi basar (src/lib/taslak.ts).
+  //  · TASLAK: yeni dokunulan ürünler. Ağa gitmez, anında; "Kaydet" veya ekrandan
+  //    çıkış tek istekte kaydeder (src/lib/taslak.ts). Fiş ayrı butonla basılır.
   //  · KAYITLI (optimistikKalemler): sunucudaki satırlar. Düzenle/sil ANINDA
   //    sunucuya gider (gönderilmiş ürünün iptali mutfağı ilgilendirir).
   // Bir arka plan yazımı başarısız olursa kayitHatasi banner'ı kullanıcıyı
@@ -434,7 +434,7 @@ export function AdisyonClient({
   // sunucuda kullanıcı sırasıyla işlenir. UI yine ANINDA güncellenir.
 
   // Ürüne dokun → TASLAĞA (ağ yok, anında). Aynı sade ürüne tekrar dokunulursa
-  // taslak satırın adedi artar. Kaydetme/fiş "Gönder" ya da çıkışta tek istekte.
+  // taslak satırın adedi artar. "Kaydet" ya da çıkışta tek istekte yazılır.
   const hizliEkle = useCallback(
     (urun: Urun) => {
       if (!urun.available) return;
@@ -687,7 +687,7 @@ export function AdisyonClient({
     void (async () => {
       setIslem(true);
       try {
-        // KRİTİK: ödeme öncesi taslak kaydedilsin (ve fişi basılsın), bekleyen
+        // KRİTİK: ödeme öncesi taslak kaydedilsin (fiş basılmaz), bekleyen
         // yazımlar bitsin. Aksi halde sunucu hesabı EKSİK kalemle kapatır.
         if (!(await onceGonder())) return;
         if (kayitHatasiRef.current) {
@@ -784,9 +784,10 @@ export function AdisyonClient({
     return api('/api/kalem/tasi', { kalemIds: ids, hedefMasaId }, () => router.refresh());
   };
 
-  // --- GÖNDER: taslağı kaydet + fişli istasyona (örn. Fırın yazıcısı) bas ------
-  // Tek istek: taslak ürünler yazılır, basılmamış adetler istasyon başına tek
-  // fişte yazıcıya gider, salon ve mutfak ekranı TEK yayınla güncellenir.
+  // --- KAYDET ve FİŞ GÖNDER (iki ayrı eylem) -----------------------------------
+  // Kaydet: taslak ürünler yazılır, fiş BASILMAZ. Çıkış ve ödeme de böyledir.
+  // Fiş gönder: taslağı kaydeder + basılmamış adetleri istasyon başına tek fişte
+  // (örn. Fırın yazıcısı) basar.
   // Sonradan eklenenler "EK SİPARİŞ" fişiyle yalnız farkı basar.
   const istasyonu = useCallback(
     (k: KalemDetay) => fisIstasyonuBul(fisIstasyonlari, k.urunId, urunMap.get(k.urunId)?.category),
@@ -794,13 +795,13 @@ export function AdisyonClient({
   );
   const bekleyen = useMemo(() => {
     // Kayıtlı satırlarda basılmamış fark (ör. gönderilmiş satırın adedi artırıldı).
-    let fisFark = 0;
+    let fisAdet = 0;
     const istasyonlar = new Set<string>();
     for (const k of optimistikKalemler) {
       const ist = istasyonu(k);
       const n = ist ? gonderilmemisAdet(k) : 0;
       if (n > 0) {
-        fisFark += n;
+        fisAdet += n;
         istasyonlar.add(ist!.ad);
       }
     }
@@ -808,9 +809,12 @@ export function AdisyonClient({
     for (const k of taslakKalemler) {
       taslakAdet += k.adet;
       const ist = istasyonu(k);
-      if (ist) istasyonlar.add(ist.ad);
+      if (ist) {
+        fisAdet += k.adet;
+        istasyonlar.add(ist.ad);
+      }
     }
-    return { fisFark, taslakAdet, adet: fisFark + taslakAdet, istasyonlar: [...istasyonlar] };
+    return { fisAdet, taslakAdet, istasyonlar: [...istasyonlar] };
   }, [optimistikKalemler, taslakKalemler, istasyonu]);
 
   // Bu ekranda en son ne gönderildi (✓ çubuğu için).
@@ -819,16 +823,10 @@ export function AdisyonClient({
   const gonderHata = taslak.durum === 'hata' ? taslak.hata : null;
   const gonderiliyor = taslak.durum === 'gonderiliyor';
 
-  // Çıkışta/kapanışta basılmamış fişli fark da yazıcıya gitsin diye.
-  const fisFarkRef = useRef(false);
-  useEffect(() => {
-    fisFarkRef.current = bekleyen.fisFark > 0;
-  });
-
-  const gonderBas = useCallback(async () => {
+  const gonderBas = useCallback(async (fis: boolean) => {
     setSonGonderim(null);
-    const r = await gonder(taslakAnahtari, { zorla: fisFarkRef.current });
-    if (!r.ok) return; // hata Gönder çubuğunda (taslak.hata)
+    const r = await gonder(taslakAnahtari, { fis });
+    if (!r.ok) return; // hata Kaydet çubuğunda (taslak.hata)
     const y = r.yazdirma;
     if (y?.durum === 'basildi') {
       setSonGonderim(
@@ -860,19 +858,18 @@ export function AdisyonClient({
 
   // Ekran yaşam döngüsü: açılışta hedefi bildir (gönderim nereye), yarıda kalmış
   // gönderimi tamamla. Ekrandan HER ÇIKIŞTA (← Salon, geri hareketi, başka
-  // sayfa) bekleyen taslak ARKA PLANDA gönderilir; sekme kapanırken keepalive.
+  // sayfa) bekleyen taslak ARKA PLANDA kaydedilir (fişsiz); sekme kapanırken keepalive.
   useEffect(() => {
     hedefAyarla(taslakAnahtari, {
       masaId: detay.masaId,
       adisyonId: detay.tip === 'gelal' ? detay.adisyonId : null,
     });
     ekranAcildi(taslakAnahtari);
-    const kapaniyor = () => sayfaKapaniyor(taslakAnahtari, fisFarkRef.current);
+    const kapaniyor = () => sayfaKapaniyor(taslakAnahtari);
     window.addEventListener('pagehide', kapaniyor);
     return () => {
       window.removeEventListener('pagehide', kapaniyor);
-      // Ref bilerek çıkış anında okunur: o an basılmamış fark varsa yazıcıya gitsin.
-      ekranKapandi(taslakAnahtari, fisFarkRef.current);
+      ekranKapandi(taslakAnahtari);
     };
   }, [taslakAnahtari, detay.masaId, detay.tip, detay.adisyonId]);
 
@@ -908,7 +905,7 @@ export function AdisyonClient({
             disabled={islem}
             className="rounded-lg border border-slate-700 px-3 py-1.5 text-sm text-slate-300 hover:bg-slate-800 disabled:opacity-50"
           >
-            {bekleyen.adet > 0 ? '← Kaydet ve çık' : '← Salon'}
+            {bekleyen.taslakAdet > 0 ? '← Kaydet ve çık' : '← Salon'}
           </button>
           <div className="flex items-baseline gap-2">
             <span className="text-lg font-bold">{detay.masaAd}</span>
@@ -944,42 +941,53 @@ export function AdisyonClient({
           />
         </div>
 
-        {/* GÖNDER — taslak (gönderilmemiş) ürün ya da basılmamış fiş farkı varsa
-            görünür. Tüm ekranlarda menünün hemen altında. */}
+        {/* KAYDET (taslak varsa) + FİŞ GÖNDER (basılmamış fişli ürün varsa).
+            Fiş yalnız ikinci butonla basılır. Menünün hemen altında. */}
         {gonderHata && (
           <div className="flex shrink-0 items-center justify-center gap-2 bg-rose-600 px-4 py-1.5 text-center text-xs font-semibold text-white">
             <span>⚠ {gonderHata}</span>
           </div>
         )}
-        {bekleyen.adet > 0 || taslak.giden ? (
-          <button
-            type="button"
-            onClick={() => void gonderBas()}
-            disabled={gonderiliyor}
-            className="flex shrink-0 items-center justify-center gap-2 border-t border-orange-400/40 bg-orange-600 px-4 py-3 text-base font-bold text-white transition-colors hover:bg-orange-500 active:bg-orange-700 disabled:bg-orange-800 disabled:text-orange-200"
-          >
-            {gonderiliyor ? (
-              <>
-                <span className="h-4 w-4 animate-spin rounded-full border-2 border-white/80 border-t-transparent" />
-                Kaydediliyor…
-              </>
-            ) : (
-              <>
-                <span className="text-lg leading-none">{gonderHata ? '↻' : '➤'}</span>
-                {gonderHata ? 'Tekrar Kaydet' : 'Kaydet'}
-                {bekleyen.istasyonlar.length > 0 && (
-                  <span className="text-sm font-semibold text-orange-100">
-                    + 🖨 {bekleyen.istasyonlar.join(' + ')}
-                  </span>
-                )}
-                {bekleyen.adet > 0 && (
+        {gonderiliyor ? (
+          <div className="flex shrink-0 items-center justify-center gap-2 border-t border-orange-400/40 bg-orange-800 px-4 py-3 text-base font-bold text-orange-200">
+            <span className="h-4 w-4 animate-spin rounded-full border-2 border-white/80 border-t-transparent" />
+            {taslak.giden?.fis ? 'Fiş gönderiliyor…' : 'Kaydediliyor…'}
+          </div>
+        ) : bekleyen.taslakAdet > 0 || bekleyen.fisAdet > 0 || taslak.giden ? (
+          <div className="flex shrink-0 border-t border-orange-400/40">
+            {bekleyen.taslakAdet > 0 || taslak.giden ? (
+              <button
+                type="button"
+                onClick={() => void gonderBas(false)}
+                className="flex flex-1 basis-0 items-center justify-center gap-2 bg-emerald-700 px-3 py-3 text-base font-bold text-white transition-colors hover:bg-emerald-600 active:bg-emerald-800"
+              >
+                {gonderHata ? '↻ Tekrar Kaydet' : 'Kaydet'}
+                {bekleyen.taslakAdet > 0 && (
                   <span className="rounded-full bg-white/25 px-2 py-0.5 text-sm tabular-nums">
-                    {bekleyen.adet}
+                    {bekleyen.taslakAdet}
                   </span>
                 )}
-              </>
+              </button>
+            ) : (
+              // Kaydet'in yeri boş kalır, fiş butonu oraya KAYMAZ: Kaydet'e çift
+              // dokunuş yanlışlıkla fiş basmasın.
+              <div className="flex flex-1 basis-0 items-center justify-center bg-slate-900 px-3 py-3 text-center text-xs font-semibold text-emerald-300">
+                ✓ Kaydedildi · fiş gönderilmedi
+              </div>
             )}
-          </button>
+            {bekleyen.fisAdet > 0 && (
+              <button
+                type="button"
+                onClick={() => void gonderBas(true)}
+                className="flex flex-1 basis-0 items-center justify-center gap-2 bg-orange-600 px-3 py-3 text-base font-bold text-white transition-colors hover:bg-orange-500 active:bg-orange-700"
+              >
+                🖨 {bekleyen.istasyonlar.join(' + ')} fişi gönder
+                <span className="rounded-full bg-white/25 px-2 py-0.5 text-sm tabular-nums">
+                  {bekleyen.fisAdet}
+                </span>
+              </button>
+            )}
+          </div>
         ) : (
           sonGonderim && (
             <div className="shrink-0 border-t border-emerald-500/30 bg-emerald-500/10 px-4 py-1.5 text-center text-xs font-semibold text-emerald-300">
@@ -1069,7 +1077,7 @@ export function AdisyonClient({
           {/* Başka cihazda bu masaya gönderilmemiş sipariş giriliyor (sinyal) */}
           {uzakAktif(uzakTaslakZamani, now) && (
             <p className="mx-1 mb-2 rounded-lg bg-sky-500/10 px-2.5 py-1.5 text-xs text-sky-200 ring-1 ring-sky-500/30">
-              ✏️ Başka bir cihazda bu masaya <b>henüz gönderilmemiş</b> sipariş giriliyor —
+              ✏️ Başka bir cihazda bu masaya <b>henüz kaydedilmemiş</b> sipariş giriliyor —
               hesabı kapatmadan önce garsonla teyit et.
             </p>
           )}

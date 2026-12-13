@@ -92,7 +92,8 @@ export function gonderilmemisAdet(k: { adet: number; gonderilenAdet: number | nu
 // Basılmış (fişli) bir kalem düzenlenince/silinince ne olur — TEK KARAR
 // (sunucu fişi basar, istemci sayacı aynı kuralla optimistik günceller):
 //  · sil                    → basılan adet kadar İPTAL fişi
-//  · not/porsiyon değişti   → eski→yeni DEĞİŞİKLİK fişi; satırın yeni hali basılmış olur
+//  · not/porsiyon değişti   → eski→yeni DEĞİŞİKLİK fişi; YALNIZ basılmış adet için —
+//                             basılmamış adet garson fiş butonuna basınca çıkar
 //  · adet basılanın altına  → fark kadar İPTAL fişi
 //  · adet arttı / aynı      → fiş yok; artan fark sonraki "Gönder"de basılır
 export type BasimKarari = {
@@ -108,7 +109,7 @@ export function duzenlemeBasimKarari(
   if (basilmis <= 0) return { gonderilenAdet: 0, fis: null };
   if (!yeni) return { gonderilenAdet: 0, fis: { tur: 'iptal', adet: basilmis } };
   if (yeni.porsiyon !== eski.porsiyon || (yeni.not ?? null) !== (eski.not ?? null)) {
-    return { gonderilenAdet: yeni.adet, fis: { tur: 'degisiklik' } };
+    return { gonderilenAdet: Math.min(yeni.adet, basilmis), fis: { tur: 'degisiklik' } };
   }
   if (yeni.adet < basilmis) {
     return { gonderilenAdet: yeni.adet, fis: { tur: 'iptal', adet: basilmis - yeni.adet } };

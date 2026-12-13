@@ -107,7 +107,7 @@ export async function POST(req: Request) {
           istasyonId: fisIst.id,
           tur: 'degisiklik',
           kalemler: [eski(kalem.gonderilenAdet ?? kalem.adet)],
-          yeni: [fisKalemi({ ...kalem, adet: adetN, porsiyon: yeniPorsiyon, not: yeniNot })],
+          yeni: [fisKalemi({ ...kalem, adet: karar.gonderilenAdet, porsiyon: yeniPorsiyon, not: yeniNot })],
         };
       }
       if (fis) {
