@@ -76,6 +76,13 @@ type OptAksiyon =
   | { tip: 'guncelle'; id: number; veri: Partial<KalemDetay> }
   | { tip: 'sil'; id: number };
 
+// Kısmi ödemede local bölünen "ödendi" parçanın geçici id'si — sunucu gerçek
+// id'yi dönene dek. Taslak tid'leri (-1, -2, …) ile çakışmasın diye ayrı aralık.
+let sonGeciciId = -1_000_000_000;
+function yeniGeciciId(): number {
+  return --sonGeciciId;
+}
+
 // Birleşik not metnini (örn. "Acılı, az ekmek") hazır çipler + serbest nota ayırır.
 function notAyikla(not: string | null): { notlar: Set<string>; serbest: string } {
   if (!not) return { notlar: new Set(), serbest: '' };
@@ -196,7 +203,8 @@ export function AdisyonClient({
     router.push('/adisyon');
   }, [detay.masaId, router]);
   const [aktifKat, setAktifKat] = useState<string>(gruplar[0]?.key ?? '');
-  const [secili, setSecili] = useState<Set<number>>(new Set());
+  // Ödeme/taşıma seçimi: satır id → seçilen adet ("4× Adana"dan 1'i).
+  const [secili, setSecili] = useState<Map<number, number>>(new Map());
   const [modal, setModal] = useState<Modal>(null);
   const [bolYontem, setBolYontem] = useState<BolYontem>('esit');
   const [kisiSayisi, setKisiSayisi] = useState(2);
@@ -412,21 +420,25 @@ export function AdisyonClient({
     return { kendi, ekGruplar: [...m.entries()] };
   }, [optimistikKalemler]);
 
-  const seciliKalemler = optimistikKalemler.filter(
-    (k) => secili.has(k.id) && k.durum === 'acik'
-  );
-  const seciliToplam = seciliKalemler.reduce(
-    (s, k) => s + k.birimFiyat * k.adet,
-    0
-  );
+  // Seçili satırlar + seçilen adet. Satır bu arada azaltıldıysa seçim ona kırpılır.
+  const seciliKalemler = optimistikKalemler.flatMap((k) => {
+    const n = secili.get(k.id);
+    return n && k.durum === 'acik' && !k.ikram ? [{ k, adet: Math.min(n, k.adet) }] : [];
+  });
+  const seciliAdet = seciliKalemler.reduce((s, x) => s + x.adet, 0);
+  const seciliToplam = seciliKalemler.reduce((s, x) => s + x.k.birimFiyat * x.adet, 0);
 
+  // İşaretle → 1 adet (genelde "benimkini alayım"); kaldır → seçimden çıkar.
   function toggleSecili(id: number) {
     setSecili((s) => {
-      const n = new Set(s);
+      const n = new Map(s);
       if (n.has(id)) n.delete(id);
-      else n.add(id);
+      else n.set(id, 1);
       return n;
     });
+  }
+  function seciliAdetAyarla(id: number, adet: number) {
+    setSecili((s) => new Map(s).set(id, Math.max(1, adet)));
   }
 
   // Kaydedilmiş satırdaki değişiklikler ve gönderimler TEK global FIFO kuyrukta
@@ -664,7 +676,7 @@ export function AdisyonClient({
         return;
       }
       setModal(null);
-      setSecili(new Set());
+      setSecili(new Map());
       sonra(j);
     } finally {
       setIslem(false);
@@ -679,11 +691,12 @@ export function AdisyonClient({
     path: string,
     body: () => object, // taslak gönderilip kuyruk boşaldıktan sonra değerlendirilir
     optimistik: () => void,
-    hepKapanir = false
+    hepKapanir = false,
+    basarida?: (j: { bolunen?: { kaynakId: number; id: number }[] }) => void
   ) {
     setHata(null);
     setModal(null);
-    setSecili(new Set());
+    setSecili(new Map());
     void (async () => {
       setIslem(true);
       try {
@@ -707,6 +720,7 @@ export function AdisyonClient({
           return;
         }
         if (hepKapanir || j?.kapandi) donSalonaBos();
+        else basarida?.(j);
       } catch {
         setHata('Bağlantı hatası');
         router.refresh();
@@ -732,13 +746,41 @@ export function AdisyonClient({
     );
   };
 
+  // Seçim → istek gövdesi (yalnız kayıtlı satırlar seçilebilir: gerçek id).
+  const secimGovdesi = () => seciliKalemler.map(({ k, adet }) => ({ id: k.id, adet }));
+
   const odeKalem = () => {
-    if (!adisyonId || secili.size === 0) return;
-    const ids = [...secili]; // yalnız kayıtlı satırlar seçilebilir (gerçek id)
+    if (!adisyonId || seciliKalemler.length === 0) return;
+    const secim = secimGovdesi();
+    // Kısmi seçimde satır local'de de bölünür: geçici id'li "ödendi" parça
+    // kaynağın hemen altına girer; sunucu gerçek id'yi dönünce değiştirilir.
+    // Geçici id'ler güncelleyicinin DIŞINDA üretilir (updater saf kalmalı —
+    // StrictMode iki kez çağırabilir).
+    const adetler = new Map(secim.map((s) => [s.id, s.adet]));
+    const geciciId = new Map(secim.map((s) => [s.id, yeniGeciciId()])); // kaynakId → geçici id
     odemeIste(
       '/api/odeme/kalem',
-      () => ({ adisyonId: adisyonIdRef.current, kalemIds: ids, arac, aracDetay }),
-      () => ids.forEach((id) => optimistikUygula({ tip: 'guncelle', id, veri: { durum: 'odendi' } }))
+      () => ({ adisyonId: adisyonIdRef.current, secim, arac, aracDetay }),
+      () =>
+        setKalemler((state) =>
+          state.flatMap((k) => {
+            const n = adetler.get(k.id);
+            if (!n) return [k];
+            if (n >= k.adet) return [{ ...k, durum: 'odendi' }];
+            const id = geciciId.get(k.id)!;
+            return [{ ...k, adet: k.adet - n }, { ...k, id, adet: n, durum: 'odendi' }];
+          })
+        ),
+      false,
+      (j) => {
+        const gercek = new Map<number, number>(); // geçici → gerçek
+        for (const b of j.bolunen ?? []) {
+          const g = geciciId.get(b.kaynakId);
+          if (g != null) gercek.set(g, b.id);
+        }
+        if (gercek.size > 0)
+          setKalemler((state) => state.map((k) => (gercek.has(k.id) ? { ...k, id: gercek.get(k.id)! } : k)));
+      }
     );
   };
 
@@ -779,10 +821,8 @@ export function AdisyonClient({
       () => router.refresh()
     );
 
-  const kalemTasi = (hedefMasaId: number) => {
-    const ids = [...secili]; // yalnız kayıtlı satırlar seçilebilir
-    return api('/api/kalem/tasi', { kalemIds: ids, hedefMasaId }, () => router.refresh());
-  };
+  const kalemTasi = (hedefMasaId: number) =>
+    api('/api/kalem/tasi', { secim: secimGovdesi(), hedefMasaId }, () => router.refresh());
 
   // --- KAYDET ve FİŞ GÖNDER (iki ayrı eylem) -----------------------------------
   // Kaydet: taslak ürünler yazılır, fiş BASILMAZ. Çıkış ve ödeme de böyledir.
@@ -1098,6 +1138,7 @@ export function AdisyonClient({
                     kalemler={taslakKalemler}
                     secili={secili}
                     onToggle={toggleSecili}
+                    onAdet={seciliAdetAyarla}
                     onDuzenle={duzenleAc}
                     onSil={kalemSil}
                     gorsel={(id) => urunMap.get(id)?.image}
@@ -1110,6 +1151,7 @@ export function AdisyonClient({
                 kalemler={kendi}
                 secili={secili}
                 onToggle={toggleSecili}
+                onAdet={seciliAdetAyarla}
                 onDuzenle={duzenleAc}
                 onSil={kalemSil}
                 gorsel={(id) => urunMap.get(id)?.image}
@@ -1123,6 +1165,7 @@ export function AdisyonClient({
                     kalemler={ks}
                     secili={secili}
                     onToggle={toggleSecili}
+                    onAdet={seciliAdetAyarla}
                     onDuzenle={duzenleAc}
                     onSil={kalemSil}
                     gorsel={(id) => urunMap.get(id)?.image}
@@ -1163,7 +1206,7 @@ export function AdisyonClient({
         {seciliKalemler.length > 0 && (
           <div className="flex shrink-0 items-center gap-2 border-t border-sky-500/20 bg-sky-500/10 px-3 py-2 text-sm">
             <span className="text-slate-200">
-              <b className="tabular-nums text-sky-300">{seciliKalemler.length}</b>{' '}
+              <b className="tabular-nums text-sky-300">{seciliAdet}</b> ürün
               seçili · <b className="tabular-nums">{para(seciliToplam)}</b>
             </span>
             <button
@@ -1474,7 +1517,7 @@ export function AdisyonClient({
       {/* MODAL: Seçili kalemleri taşı */}
       {modal === 'kalemTasi' && (
         <ModalKabuk
-          baslik={`${seciliKalemler.length} kalemi taşı`}
+          baslik={`${seciliAdet} ürünü taşı`}
           onClose={() => setModal(null)}
         >
           <p className="mb-3 text-sm text-slate-400">
@@ -1755,6 +1798,7 @@ function KalemGrubu({
   kalemler,
   secili,
   onToggle,
+  onAdet,
   onDuzenle,
   onSil,
   gorsel,
@@ -1762,8 +1806,9 @@ function KalemGrubu({
   kilitli,
 }: {
   kalemler: KalemDetay[];
-  secili: Set<number>;
+  secili: ReadonlyMap<number, number>; // satır id → seçilen adet
   onToggle: (id: number) => void;
+  onAdet: (id: number, adet: number) => void;
   onDuzenle: (k: KalemDetay) => void;
   onSil: (k: KalemDetay) => void;
   gorsel: (urunId: string) => string | undefined;
@@ -1776,6 +1821,8 @@ function KalemGrubu({
         const odendi = k.durum === 'odendi';
         const resim = gorsel(k.urunId);
         const ucuyor = kilitli?.has(k.id) ?? false;
+        const sec = secili.get(k.id);
+        const secAdet = sec ? Math.min(sec, k.adet) : 0;
         return (
           <li
             key={k.id}
@@ -1798,7 +1845,7 @@ function KalemGrubu({
             ) : (
               <input
                 type="checkbox"
-                checked={secili.has(k.id)}
+                checked={secAdet > 0}
                 onChange={() => onToggle(k.id)}
                 className="h-4 w-4 shrink-0 accent-emerald-500"
               />
@@ -1849,6 +1896,38 @@ function KalemGrubu({
                 </span>
               )}
             </button>
+            {/* Çok adetli satır seçiliyse: kaçı ödenecek/taşınacak (– 1/4 +).
+                Ortadaki sayıya dokunmak "tamamı" ↔ "1" arasında geçer. */}
+            {secAdet > 0 && k.adet > 1 && (
+              <span className="flex shrink-0 items-center rounded-lg bg-sky-500/15 ring-1 ring-sky-500/40">
+                <button
+                  type="button"
+                  onClick={() => onAdet(k.id, secAdet - 1)}
+                  disabled={secAdet <= 1}
+                  aria-label="Bir azalt"
+                  className="flex h-8 w-8 items-center justify-center text-lg font-bold text-sky-200 disabled:opacity-30"
+                >
+                  −
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onAdet(k.id, secAdet === k.adet ? 1 : k.adet)}
+                  title={secAdet === k.adet ? '1 tane seç' : 'Tamamını seç'}
+                  className="min-w-10 text-center text-xs font-bold tabular-nums text-sky-100"
+                >
+                  {secAdet}/{k.adet}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onAdet(k.id, secAdet + 1)}
+                  disabled={secAdet >= k.adet}
+                  aria-label="Bir artır"
+                  className="flex h-8 w-8 items-center justify-center text-lg font-bold text-sky-200 disabled:opacity-30"
+                >
+                  +
+                </button>
+              </span>
+            )}
             <span
               className={`shrink-0 tabular-nums ${
                 k.ikram ? 'text-emerald-300' : 'text-slate-200'
