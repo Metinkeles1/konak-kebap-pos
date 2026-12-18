@@ -27,7 +27,7 @@ export type UrunGrubu = {
   urunler: Urun[];
 };
 
-const SIRA = ['corba', 'durum', 'kebap', 'pide', 'lahmacun', 'kilo', 'tatli', 'icecek'];
+const SIRA = ['corba', 'durum', 'kebap', 'pide', 'lahmacun', 'kilo', 'meze', 'tatli', 'icecek'];
 const BASLIK: Record<string, string> = {
   corba: 'Çorbalar',
   durum: 'Dürümler',
@@ -35,6 +35,7 @@ const BASLIK: Record<string, string> = {
   pide: 'Pideler',
   lahmacun: 'Lahmacun',
   kilo: 'Kilo',
+  meze: 'Mezeler',
   tatli: 'Tatlılar',
   icecek: 'İçecekler',
 };
@@ -73,10 +74,13 @@ export async function getMenu(): Promise<Urun[]> {
 }
 
 // Kategoriye göre grupla (boş gruplar atlanır)
+// Paket sisteminde açılan ama burada tanımlı olmayan kategori SONA eklenir: yeni
+// kategorideki ürünler garson ekranında sessizce kaybolmasın.
 export function grupla(urunler: Urun[]): UrunGrubu[] {
-  return SIRA.map((c) => ({
+  const tanimsiz = [...new Set(urunler.map((u) => u.category))].filter((c) => !SIRA.includes(c));
+  return [...SIRA, ...tanimsiz].map((c) => ({
     key: c,
-    baslik: BASLIK[c] ?? c,
+    baslik: BASLIK[c] ?? c.charAt(0).toLocaleUpperCase('tr') + c.slice(1),
     urunler: urunler.filter((u) => u.category === c),
   })).filter((g) => g.urunler.length > 0);
 }
