@@ -5,7 +5,7 @@
 // aynı özelliklerle yeni satıra geçer. İşlem (ödeme/taşıma) yeni satıra uygulanır
 // → tahsilat bağı (tahsilatId), geri alma, geçmiş, rapor, fiş değişmeden çalışır.
 
-import type { Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 
 export type KalemSecimi = { id: number; adet: number };
 
@@ -97,6 +97,7 @@ export async function kalemleriAyir(
         durum: k.durum,
         kaynakMasa: k.kaynakMasa,
         not: k.not,
+        menuIcerik: k.menuIcerik ?? Prisma.DbNull,
         zaman: k.zaman,
         mutfakDurum: k.mutfakDurum,
         hazirZaman: k.hazirZaman,

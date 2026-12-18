@@ -29,6 +29,24 @@ model Urun {
   @@index([category])
 }
 
+// Set menü (örn. "Ramazan Menüsü") — /adisyon/menuler ekranından yönetilir, paket
+// sistemiyle ilgisi yoktur (menü senkronu dokunmaz). Kurallar: src/lib/set-menu.ts
+model SetMenu {
+  id           Int      @id @default(autoincrement())
+  ad           String
+  ikon         String   @default("🍽️")
+  aciklama     String?
+  fiyatTip     String   @default("sabit") // "sabit" | "urunler" (ürün toplamı − yüzde)
+  fiyat        Decimal  @default(0)
+  indirimYuzde Decimal  @default(0)
+  aktif        Boolean  @default(true)
+  baslangic    String? // YYYY-MM-DD (Istanbul), dahil — null = sınırsız
+  bitis        String? // YYYY-MM-DD, dahil
+  sira         Int      @default(0)
+  bolumler     Json // MenuBolum[]
+  guncellenme  DateTime @updatedAt
+}
+
 model Bolge {
   id   Int    @id @default(autoincrement())
   ad   String
@@ -108,6 +126,9 @@ model AdisyonKalem {
   durum      String   @default("acik") // "acik" | "odendi" (kalem bazlı bölme için)
   kaynakMasa String? // birleştirmede geldiği masa adı (örn. "İÇ4")
   not        String?
+  // Set menü satırıysa seçilen parçalar (MenuKalemi[], src/lib/set-menu.ts); normal
+  // üründe null. urunId = "set:<SetMenu.id>", birimFiyat = menünün tam fiyatı.
+  menuIcerik Json?
   zaman      DateTime @default(now())
 
   // ESKİ — mutfak ekranı artık pasif (kalem istasyon süresi dolunca kendiliğinden

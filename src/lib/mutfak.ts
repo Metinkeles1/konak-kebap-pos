@@ -9,6 +9,8 @@
 // Bu modül hem sipariş ekranında (AdisyonClient) hem mutfak fişinde (MutfakFisi)
 // kullanılır; ayar değişikliği tek yerden yapılır.
 
+import { icerikAnahtari, type MenuKalemi } from './set-menu';
+
 // --- 1) İSTASYONLAR ---------------------------------------------------------
 
 export type Istasyon = {
@@ -92,7 +94,7 @@ export function gonderilmemisAdet(k: { adet: number; gonderilenAdet: number | nu
 // Basılmış (fişli) bir kalem düzenlenince/silinince ne olur — TEK KARAR
 // (sunucu fişi basar, istemci sayacı aynı kuralla optimistik günceller):
 //  · sil                    → basılan adet kadar İPTAL fişi
-//  · not/porsiyon değişti   → eski→yeni DEĞİŞİKLİK fişi; YALNIZ basılmış adet için —
+//  · not/porsiyon/set menü içeriği değişti → eski→yeni DEĞİŞİKLİK fişi; YALNIZ basılmış adet için —
 //                             basılmamış adet garson fiş butonuna basınca çıkar
 //  · adet basılanın altına  → fark kadar İPTAL fişi
 //  · adet arttı / aynı      → fiş yok; artan fark sonraki "Gönder"de basılır
@@ -102,13 +104,24 @@ export type BasimKarari = {
 };
 
 export function duzenlemeBasimKarari(
-  eski: { adet: number; porsiyon: number; not: string | null; gonderilenAdet: number | null },
-  yeni: { adet: number; porsiyon: number; not: string | null } | null // null = sil
+  eski: {
+    adet: number;
+    porsiyon: number;
+    not: string | null;
+    gonderilenAdet: number | null;
+    menuIcerik?: MenuKalemi[] | null;
+  },
+  // null = sil
+  yeni: { adet: number; porsiyon: number; not: string | null; menuIcerik?: MenuKalemi[] | null } | null
 ): BasimKarari {
   const basilmis = eski.gonderilenAdet ?? eski.adet;
   if (basilmis <= 0) return { gonderilenAdet: 0, fis: null };
   if (!yeni) return { gonderilenAdet: 0, fis: { tur: 'iptal', adet: basilmis } };
-  if (yeni.porsiyon !== eski.porsiyon || (yeni.not ?? null) !== (eski.not ?? null)) {
+  if (
+    yeni.porsiyon !== eski.porsiyon ||
+    (yeni.not ?? null) !== (eski.not ?? null) ||
+    icerikAnahtari(yeni.menuIcerik) !== icerikAnahtari(eski.menuIcerik)
+  ) {
     return { gonderilenAdet: Math.min(yeni.adet, basilmis), fis: { tur: 'degisiklik' } };
   }
   if (yeni.adet < basilmis) {

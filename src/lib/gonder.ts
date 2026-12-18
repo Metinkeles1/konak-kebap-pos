@@ -32,6 +32,13 @@ import {
   type FisKalemi,
   type IstasyonFisi,
 } from '@/lib/paket-fis';
+import {
+  icerikAnahtari,
+  icerikOku,
+  mutfakParcalari,
+  type KalemParcasi,
+  type MenuKalemi,
+} from '@/lib/set-menu';
 
 // ─── Taslak kalemleri yaz ────────────────────────────────────────────────
 
@@ -43,6 +50,7 @@ export type TaslakGirdi = {
   porsiyon: number;
   ikram: boolean;
   not: string | null;
+  menuIcerik: MenuKalemi[] | null; // set menü satırında seçilen parçalar
 };
 
 // İstek gövdesindeki bir kalemi doğrular; geçersizse null.
@@ -55,29 +63,33 @@ export function taslakGirdisi(x: unknown): TaslakGirdi | null {
   const adet = Number(o.adet);
   if (!Number.isInteger(adet) || adet < 1 || adet > 999) return null;
   const not = typeof o.not === 'string' && o.not.trim() ? o.not.trim().slice(0, 300) : null;
+  const menuIcerik = o.menuIcerik == null ? null : icerikOku(o.menuIcerik);
+  if (o.menuIcerik != null && !menuIcerik) return null;
   return {
     urunId: o.urunId,
     urunAd: o.urunAd,
     birimFiyat: o.birimFiyat,
     adet,
-    porsiyon: istektenPorsiyon(o),
+    porsiyon: menuIcerik ? 1 : istektenPorsiyon(o), // menüde porsiyon parçadadır
     ikram: o.ikram === true,
     not,
+    menuIcerik,
   };
 }
 
 // Kalemleri adisyona yazar. Sade satır (tam porsiyon, notsuz, ikramsız, açık,
 // birleştirmeden gelmemiş) varsa adedi artar — "5 lahmacun" tek satırda ×5.
 // Artan adet "gönderilmemiş" kalır (gonderilenAdet değişmez) → fiş farkı basar.
-// fiyat: menüde varsa GÜNCEL menü fiyatı (istemcideki eski sayfa fiyatı değil).
+// Set menüde ayrıca içerik de aynı olmalı.
+// guncelFiyat: menüde varsa GÜNCEL fiyat (istemcideki eski sayfa fiyatı değil).
 export async function taslakKalemleriYaz(
   tx: Prisma.TransactionClient,
   adisyonId: number,
   kalemler: TaslakGirdi[],
-  menuFiyat: (urunId: string) => number | undefined
+  guncelFiyat: (k: TaslakGirdi) => number | undefined
 ): Promise<void> {
   for (const k of kalemler) {
-    const tam = menuFiyat(k.urunId) ?? k.birimFiyat;
+    const tam = guncelFiyat(k) ?? k.birimFiyat;
     const sadeMi = k.porsiyon === 1 && !k.not && !k.ikram;
     // DİKKAT: "not" alanı Prisma where'de rezerve operatörle çakışır → filtreyi
     // where'e koyma, çekip JS'te `not === null` uygula (motor paniğini önler).
@@ -94,7 +106,11 @@ export async function taslakKalemleriYaz(
               kaynakMasa: null,
             },
           })
-        ).find((r) => r.not === null) ?? null
+        ).find(
+          (r) =>
+            r.not === null &&
+            icerikAnahtari(icerikOku(r.menuIcerik)) === icerikAnahtari(k.menuIcerik)
+        ) ?? null
       : null;
 
     if (sade) {
@@ -118,11 +134,35 @@ export async function taslakKalemleriYaz(
           yarim: yarimMi(k.porsiyon),
           ikram: k.ikram,
           not: k.not,
+          ...(k.menuIcerik ? { menuIcerik: k.menuIcerik } : {}),
           gonderilenAdet: 0, // basılmadı; fiş istenince fisHazirla basar
         },
       });
     }
   }
+}
+
+// Satırın (set menüyse parçalarının) fiş basan istasyonlara düşen ürünleri.
+export function fisParcalari(
+  k: {
+    urunId: string;
+    urunAd: string;
+    porsiyon: number;
+    yarim: boolean;
+    not: string | null;
+    menuIcerik: unknown;
+  },
+  istasyonlar: readonly FisIstasyonu[],
+  katMap: ReadonlyMap<string, string>
+): { ist: FisIstasyonu; parca: KalemParcasi }[] {
+  return mutfakParcalari({
+    ...k,
+    porsiyon: kayittanPorsiyon(k),
+    menuIcerik: icerikOku(k.menuIcerik),
+  }).flatMap((parca) => {
+    const ist = fisIstasyonuBul(istasyonlar, parca.urunId, katMap.get(parca.urunId));
+    return ist ? [{ ist, parca }] : [];
+  });
 }
 
 // ─── Fiş: işaretle + giden kutusu ────────────────────────────────────────
@@ -157,9 +197,10 @@ export async function fisHazirla(
   const dahaOnce = new Set<string>();
 
   for (const k of a.kalemler) {
-    const ist = fisIstasyonuBul(istasyonlar, k.urunId, katMap.get(k.urunId));
-    if (!ist) continue; // fiş basmayan istasyon (örn. Izgara) → yalnız mutfak ekranı
-    if ((k.gonderilenAdet ?? k.adet) > 0) dahaOnce.add(ist.id);
+    // Set menü satırı birden çok istasyona dağılabilir; hepsi birlikte basılır.
+    const parcalar = fisParcalari(k, istasyonlar, katMap);
+    if (parcalar.length === 0) continue; // fiş basmayan istasyon (örn. Izgara) → yalnız mutfak ekranı
+    if ((k.gonderilenAdet ?? k.adet) > 0) for (const { ist } of parcalar) dahaOnce.add(ist.id);
 
     const fark = gonderilmemisAdet(k);
     if (fark <= 0) continue;
@@ -170,9 +211,11 @@ export async function fisHazirla(
     if (count !== 1) continue; // başka cihaz az önce gönderdi / satır değişti
     isaretler.push({ id: k.id, onceki: k.gonderilenAdet, yeni: k.adet });
 
-    const f = fisler.get(ist.id) ?? { istasyonId: ist.id, tur: 'siparis', kalemler: [] };
-    fisler.set(ist.id, f);
-    f.kalemler.push(fisKalemi({ ...k, adet: fark, porsiyon: kayittanPorsiyon(k) }));
+    for (const { ist, parca } of parcalar) {
+      const f = fisler.get(ist.id) ?? { istasyonId: ist.id, tur: 'siparis', kalemler: [] };
+      fisler.set(ist.id, f);
+      f.kalemler.push(fisKalemi({ ...parca, kaynakMasa: k.kaynakMasa, adet: fark * parca.adet }));
+    }
   }
   if (fisler.size === 0) return { satirId: null, isaretler };
 
@@ -210,6 +253,7 @@ function birlikteCikacaklar(
     not: string | null;
     zaman: Date;
     mutfakDurum: string | null;
+    menuIcerik: Prisma.JsonValue;
   }[],
   istasyonlar: readonly FisIstasyonu[],
   katMap: ReadonlyMap<string, string>,
@@ -217,14 +261,20 @@ function birlikteCikacaklar(
 ): BirlikteGrup[] {
   const gruplar = new Map<string, FisKalemi[]>();
   for (const k of kalemler) {
-    const kat = katMap.get(k.urunId);
-    if (!mutfagaGider(kat) || k.mutfakDurum === 'alindi') continue;
-    if (fisIstasyonuBul(istasyonlar, k.urunId, kat)) continue;
-    const ist = istasyonBul(kat);
-    if (!ist || simdi - k.zaman.getTime() >= ist.ekranDk * 60_000) continue;
-    const liste = gruplar.get(ist.key) ?? [];
-    gruplar.set(ist.key, liste);
-    liste.push(fisKalemi({ ...k, porsiyon: kayittanPorsiyon(k) }));
+    if (k.mutfakDurum === 'alindi') continue;
+    for (const p of mutfakParcalari({
+      ...k,
+      porsiyon: kayittanPorsiyon(k),
+      menuIcerik: icerikOku(k.menuIcerik),
+    })) {
+      const kat = katMap.get(p.urunId);
+      if (!mutfagaGider(kat) || fisIstasyonuBul(istasyonlar, p.urunId, kat)) continue;
+      const ist = istasyonBul(kat);
+      if (!ist || simdi - k.zaman.getTime() >= ist.ekranDk * 60_000) continue;
+      const liste = gruplar.get(ist.key) ?? [];
+      gruplar.set(ist.key, liste);
+      liste.push(fisKalemi({ ...p, adet: k.adet * p.adet }));
+    }
   }
   return ISTASYON_SIRA.filter((key) => gruplar.has(key)).map((key) => ({
     ad: ISTASYONLAR[key].ad,

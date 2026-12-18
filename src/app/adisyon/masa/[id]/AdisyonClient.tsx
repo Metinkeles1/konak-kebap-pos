@@ -40,6 +40,22 @@ import {
   tekliGrupSecenekleri,
   TUM_NOT_SECENEKLERI,
 } from '@/lib/mutfak';
+import {
+  adlariTazele,
+  icerikOzeti,
+  menuBirimFiyat,
+  mutfakParcalari,
+  setMenuBul,
+  setMenuUrunId,
+  varsayilanIcerik,
+  type MenuKalemi,
+  type SetMenu,
+} from '@/lib/set-menu';
+import {
+  SetMenuIcerikDuzenle,
+  SetMenuKartlari,
+  type SatistakiMenu,
+} from '@/components/SetMenuKartlari';
 import { Ikon, type IkonAd } from '@/components/PosIkon';
 import {
   anahtarGelal,
@@ -66,6 +82,9 @@ type Modal = null | 'bol' | 'masa' | 'kalemTasi' | 'fis' | 'mutfak' | 'indirim';
 // Ürün bazlı bölme zaten "hesaptan seç + Öde" ile yapılır; Böl modalı yalnızca
 // modal gerektiren iki yöntem içindir.
 type BolYontem = 'esit' | 'serbest';
+
+// Set menülerin sekme anahtarı (ürün kategorileriyle çakışmaz).
+const SET_MENU_KAT = '__set-menu';
 
 // Ödeme aracı seçicide dar sütuna sığan kısa etiketler.
 const ARAC_KISA: Record<string, string> = { yemek: 'Yemek' };
@@ -178,12 +197,15 @@ export function AdisyonClient({
   detay,
   gruplar,
   fisIstasyonlari,
+  setMenuler: hamSetMenuler,
 }: {
   detay: AdisyonDetay;
   gruplar: UrunGrubu[];
   // Fiş basan istasyonlar (paket sistemi → Ayarlar → İstasyonlar), örn. Fırın.
   // Bunlara giden ürünler YALNIZ fiş butonuyla o istasyonun yazıcısından basılır.
   fisIstasyonlari: FisIstasyonu[];
+  // Tüm set menüler (satışta olmayanlar dahil — açık hesaptaki satır düzenlenebilsin).
+  setMenuler: SetMenu[];
 }) {
   const router = useRouter();
   const now = useNow(20000);
@@ -202,7 +224,10 @@ export function AdisyonClient({
     if (detay.masaId != null) snapshotMasaGuncelle(detay.masaId, null);
     router.push('/adisyon');
   }, [detay.masaId, router]);
-  const [aktifKat, setAktifKat] = useState<string>(gruplar[0]?.key ?? '');
+  // Satışta set menü varsa (örn. Ramazan) ekran o sekmeyle açılır: tek dokunuşla ekle.
+  const [aktifKat, setAktifKat] = useState<string>(
+    hamSetMenuler.some((m) => m.satista) ? SET_MENU_KAT : (gruplar[0]?.key ?? '')
+  );
   // Ödeme/taşıma seçimi: satır id → seçilen adet ("4× Adana"dan 1'i).
   const [secili, setSecili] = useState<Map<number, number>>(new Map());
   const [modal, setModal] = useState<Modal>(null);
@@ -220,11 +245,14 @@ export function AdisyonClient({
 
   // Düzenle popover'ı: dokunulan SEPET KALEMİ + adet/porsiyon/not seçimi
   const [duzenle, setDuzenle] = useState<KalemDetay | null>(null);
+  // "Seçerek ekle" ile yeni açılan satır: pencere kaydedilmeden kapatılırsa geri alınır.
+  const [yeniSatirId, setYeniSatirId] = useState<number | null>(null);
   const [pAdet, setPAdet] = useState(1);
   const [pPorsiyon, setPPorsiyon] = useState<Porsiyon>(1);
   const [pIkram, setPIkram] = useState(false);
   const [pNotlar, setPNotlar] = useState<Set<string>>(new Set());
   const [pSerbest, setPSerbest] = useState('');
+  const [pIcerik, setPIcerik] = useState<MenuKalemi[] | null>(null); // set menü satırında
 
   // İndirim modalı: tip + değer girişi
   const [indTip, setIndTip] = useState<'yuzde' | 'tutar'>('yuzde');
@@ -238,6 +266,25 @@ export function AdisyonClient({
     for (const g of gruplar) for (const u of g.urunler) m.set(u.id, u);
     return m;
   }, [gruplar]);
+
+  const urunFiyat = useCallback((id: string) => urunMap.get(id)?.price, [urunMap]);
+  const setMenuler = useMemo(
+    () => hamSetMenuler.map((m) => adlariTazele(m, (id) => urunMap.get(id)?.name)),
+    [hamSetMenuler, urunMap]
+  );
+  const satistakiMenuler = useMemo<SatistakiMenu[]>(
+    () =>
+      setMenuler
+        .filter((m) => m.satista)
+        .map((tanim) => {
+          const { icerik, eksik } = varsayilanIcerik(tanim, (id) => urunMap.has(id));
+          const fiyat = menuBirimFiyat(tanim, icerik, urunFiyat) ?? tanim.fiyat;
+          return { tanim, icerik, eksik, fiyat };
+        }),
+    [setMenuler, urunMap, urunFiyat]
+  );
+  // Sekme, menü satıştan kalkınca boşta kalmasın.
+  const menuSekmesi = aktifKat === SET_MENU_KAT && satistakiMenuler.length > 0;
 
   // İKİ KATMANLI SEPET (POS sektöründeki "gönderilmemiş / gönderilmiş" modeli):
   //  · TASLAK: yeni dokunulan ürünler. Ağa gitmez, anında; "Kaydet" veya ekrandan
@@ -441,6 +488,19 @@ export function AdisyonClient({
     setSecili((s) => new Map(s).set(id, Math.max(1, adet)));
   }
 
+  // Satırın fişinin çıkacağı istasyonların adları (set menü birden çok istasyona
+  // dağılabilir; boş = fiş basmaz).
+  const istasyonlari = useCallback(
+    (k: KalemDetay) => [
+      ...new Set(
+        mutfakParcalari(k).flatMap(
+          (p) => fisIstasyonuBul(fisIstasyonlari, p.urunId, urunMap.get(p.urunId)?.category)?.ad ?? []
+        )
+      ),
+    ],
+    [fisIstasyonlari, urunMap]
+  );
+
   // Kaydedilmiş satırdaki değişiklikler ve gönderimler TEK global FIFO kuyrukta
   // (src/lib/taslak.ts) — ör. "4'e düşür" ile ardından gönderilen "+1 lahmacun"
   // sunucuda kullanıcı sırasıyla işlenir. UI yine ANINDA güncellenir.
@@ -456,6 +516,20 @@ export function AdisyonClient({
     [taslakAnahtari]
   );
 
+  // Set menü: tek dokunuş varsayılan içerikle ekler (hesapta tek satır).
+  const menuEkle = useCallback(
+    (m: SatistakiMenu, ayri = false) => {
+      setHata(null);
+      return taslakEkle(
+        taslakAnahtari,
+        { id: setMenuUrunId(m.tanim.id), name: m.tanim.ad, price: m.fiyat, menuIcerik: m.icerik },
+        ayri
+      );
+    },
+    [taslakAnahtari]
+  );
+  const hizliMenuEkle = useCallback((m: SatistakiMenu) => void menuEkle(m), [menuEkle]);
+
   // Sepet kalemine dokun → o kalemi düzenle (adet / porsiyon / not). Ödenmiş kalem
   // ve uçuştaki (gönderilmekte olan) taslak satır düzenlenemez.
   function duzenleAc(k: KalemDetay) {
@@ -465,18 +539,34 @@ export function AdisyonClient({
       return;
     }
     setDuzenle(k);
+    setYeniSatirId(null);
     setPAdet(k.adet);
     setPPorsiyon(k.porsiyon as Porsiyon);
     setPIkram(k.ikram);
-    const { notlar, serbest } = notAyikla(k.not);
+    setPIcerik(k.menuIcerik);
+    // Set menüde satır geneli not yalnız serbest metindir; çipler parçalara aittir.
+    const { notlar, serbest } = k.menuIcerik
+      ? { notlar: new Set<string>(), serbest: k.not ?? '' }
+      : notAyikla(k.not);
     setPNotlar(notlar);
     setPSerbest(serbest);
+  }
+
+  // Düzenlenen satırın tam porsiyon fiyatı: satırın KİLİTLİ fiyatı; set menüde
+  // içerik değiştiyse yalnız farkı (ek fiyat / çıkarma indirimi) eklenir.
+  function duzenleBaz(k: KalemDetay): number {
+    const baz = tamFiyat(k.birimFiyat, k.porsiyon);
+    const tanim = setMenuBul(setMenuler, k.urunId);
+    if (!tanim || !k.menuIcerik || !pIcerik) return baz;
+    const eski = menuBirimFiyat(tanim, k.menuIcerik, urunFiyat);
+    const yeni = menuBirimFiyat(tanim, pIcerik, urunFiyat);
+    return eski === null || yeni === null ? baz : Math.max(0, baz + yeni - eski);
   }
 
   function duzenleOnayla() {
     const k = duzenle;
     if (!k) return;
-    const baz = tamFiyat(k.birimFiyat, k.porsiyon); // satırın tam porsiyon (kilitli) fiyatı
+    const baz = duzenleBaz(k);
     const notlar = [...pNotlar];
     if (pSerbest.trim()) notlar.push(pSerbest.trim());
     const not = notlar.join(', ') || null;
@@ -486,7 +576,14 @@ export function AdisyonClient({
 
     // Taslak satır: yalnız cihazda değişir (mutfağa henüz gitmedi → fiş/iptal yok).
     if (k.id < 0) {
-      if (!taslakGuncelle(taslakAnahtari, k.id, { adet: pAdet, porsiyon: pPorsiyon, ikram: pIkram, not })) {
+      const yeni = {
+        adet: pAdet,
+        porsiyon: pPorsiyon,
+        ikram: pIkram,
+        not,
+        ...(pIcerik ? { menuIcerik: pIcerik, tamFiyat: baz } : {}),
+      };
+      if (!taslakGuncelle(taslakAnahtari, k.id, yeni)) {
         setHata('Bu ürün şu an kaydediliyor — bitince düzenleyebilirsin.');
       }
       return;
@@ -495,8 +592,9 @@ export function AdisyonClient({
     // Kayıtlı satır: local ANINDA, kayıt kuyrukta.
     // Fişli istasyonda basılmış adet: sunucuyla AYNI kural (İPTAL/DEĞİŞİKLİK fişi
     // sunucuda basılır; burada yalnız "gönderilmemiş" sayacı doğru kalsın).
-    const karar = fisIstasyonuBul(fisIstasyonlari, k.urunId, urunMap.get(k.urunId)?.category)
-      ? duzenlemeBasimKarari(k, { adet: pAdet, porsiyon: pPorsiyon, not })
+    const fisli = istasyonlari(k).length > 0 || istasyonlari({ ...k, menuIcerik: pIcerik }).length > 0;
+    const karar = fisli
+      ? duzenlemeBasimKarari(k, { adet: pAdet, porsiyon: pPorsiyon, not, menuIcerik: pIcerik })
       : null;
     optimistikUygula({
       tip: 'guncelle',
@@ -507,6 +605,7 @@ export function AdisyonClient({
         ikram: pIkram,
         birimFiyat: porsiyonFiyat(baz, pPorsiyon),
         not,
+        menuIcerik: pIcerik,
         ...(karar ? { gonderilenAdet: karar.gonderilenAdet } : {}),
       },
     });
@@ -521,6 +620,7 @@ export function AdisyonClient({
           porsiyon: pPorsiyon,
           ikram: pIkram,
           not,
+          ...(pIcerik ? { menuIcerik: pIcerik } : {}),
         }),
       });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
@@ -622,6 +722,11 @@ export function AdisyonClient({
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       if ((await r.json().catch(() => ({})))?.kapandi) adisyonKapandi();
     }).catch(kayitBasarisiz);
+  }
+
+  function duzenleVazgec() {
+    if (duzenle && duzenle.id === yeniSatirId) taslakSil(taslakAnahtari, duzenle.id);
+    setDuzenle(null);
   }
 
   function duzenleSil() {
@@ -829,33 +934,29 @@ export function AdisyonClient({
   // Fiş gönder: taslağı kaydeder + basılmamış adetleri istasyon başına tek fişte
   // (örn. Fırın yazıcısı) basar.
   // Sonradan eklenenler "EK SİPARİŞ" fişiyle yalnız farkı basar.
-  const istasyonu = useCallback(
-    (k: KalemDetay) => fisIstasyonuBul(fisIstasyonlari, k.urunId, urunMap.get(k.urunId)?.category),
-    [fisIstasyonlari, urunMap]
-  );
   const bekleyen = useMemo(() => {
     // Kayıtlı satırlarda basılmamış fark (ör. gönderilmiş satırın adedi artırıldı).
     let fisAdet = 0;
     const istasyonlar = new Set<string>();
     for (const k of optimistikKalemler) {
-      const ist = istasyonu(k);
-      const n = ist ? gonderilmemisAdet(k) : 0;
+      const adlar = istasyonlari(k);
+      const n = adlar.length > 0 ? gonderilmemisAdet(k) : 0;
       if (n > 0) {
         fisAdet += n;
-        istasyonlar.add(ist!.ad);
+        for (const ad of adlar) istasyonlar.add(ad);
       }
     }
     let taslakAdet = 0;
     for (const k of taslakKalemler) {
       taslakAdet += k.adet;
-      const ist = istasyonu(k);
-      if (ist) {
+      const adlar = istasyonlari(k);
+      if (adlar.length > 0) {
         fisAdet += k.adet;
-        istasyonlar.add(ist.ad);
+        for (const ad of adlar) istasyonlar.add(ad);
       }
     }
     return { fisAdet, taslakAdet, istasyonlar: [...istasyonlar] };
-  }, [optimistikKalemler, taslakKalemler, istasyonu]);
+  }, [optimistikKalemler, taslakKalemler, istasyonlari]);
 
   // Bu ekranda en son ne gönderildi (✓ çubuğu için).
   const [sonGonderim, setSonGonderim] = useState<string | null>(null);
@@ -958,12 +1059,22 @@ export function AdisyonClient({
         </header>
 
         <div className="no-scrollbar flex shrink-0 gap-1 overflow-x-auto border-b border-slate-800 px-3 py-2">
+          {satistakiMenuler.length > 0 && (
+            <button
+              onClick={() => setAktifKat(SET_MENU_KAT)}
+              className={`shrink-0 rounded-full px-3 py-1.5 text-sm font-semibold transition-colors ${
+                menuSekmesi ? 'bg-amber-300 text-slate-900' : 'text-amber-300 hover:bg-slate-800'
+              }`}
+            >
+              Menüler
+            </button>
+          )}
           {gruplar.map((g) => (
             <button
               key={g.key}
               onClick={() => setAktifKat(g.key)}
               className={`shrink-0 rounded-full px-3 py-1.5 text-sm font-medium transition-colors ${
-                g.key === aktifKat
+                !menuSekmesi && g.key === aktifGrup?.key
                   ? 'bg-slate-100 text-slate-900'
                   : 'text-slate-300 hover:bg-slate-800'
               }`}
@@ -974,11 +1085,24 @@ export function AdisyonClient({
         </div>
 
         <div className="no-scrollbar min-h-0 flex-1 overflow-y-auto p-3">
-          <UrunIzgara
-            urunler={aktifGrup?.urunler ?? []}
-            adetler={urunAdetleri}
-            onEkle={hizliEkle}
-          />
+          {menuSekmesi ? (
+            <SetMenuKartlari
+              menuler={satistakiMenuler}
+              adetler={urunAdetleri}
+              onEkle={hizliMenuEkle}
+              onSecerekEkle={(m) => {
+                const satir = taslakDetayi(menuEkle(m, true));
+                duzenleAc(satir);
+                setYeniSatirId(satir.id);
+              }}
+            />
+          ) : (
+            <UrunIzgara
+              urunler={aktifGrup?.urunler ?? []}
+              adetler={urunAdetleri}
+              onEkle={hizliEkle}
+            />
+          )}
         </div>
 
         {/* KAYDET (taslak varsa) + FİŞ GÖNDER (basılmamış fişli ürün varsa).
@@ -1534,14 +1658,14 @@ export function AdisyonClient({
 
       {/* POPOVER: Sepet kalemini düzenle — adet + porsiyon + not + sil */}
       {duzenle && (() => {
-        const baz = tamFiyat(duzenle.birimFiyat, duzenle.porsiyon);
+        const baz = duzenleBaz(duzenle);
         const urun = urunMap.get(duzenle.urunId);
         // Menüden kalkmış üründe mevcut porsiyon ≠ tam ise seçim yine gösterilsin.
         const portionable = urun?.portionable ?? duzenle.porsiyon !== 1;
         return (
         <ModalKabuk
           baslik={duzenle.urunAd}
-          onClose={() => setDuzenle(null)}
+          onClose={duzenleVazgec}
         >
           <div className="flex items-center gap-3">
             <div className="flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-slate-800 ring-1 ring-slate-700/60">
@@ -1554,7 +1678,11 @@ export function AdisyonClient({
                   className="h-full w-full object-cover"
                 />
               ) : (
-                <Ikon ad="yemek" className="h-6 w-6 text-slate-600" />
+                <span className="text-2xl">
+                  {setMenuBul(setMenuler, duzenle.urunId)?.ikon ?? (
+                    <Ikon ad="yemek" className="h-6 w-6 text-slate-600" />
+                  )}
+                </span>
               )}
             </div>
             <div className="text-sm text-amber-300">
@@ -1630,9 +1758,19 @@ export function AdisyonClient({
             <span>{pIkram ? 'Açık ✓' : 'Kapalı'}</span>
           </button>
 
+          {/* Set menü: parçaları değiştir / çıkar / notla */}
+          {pIcerik && (
+            <SetMenuIcerikDuzenle
+              tanim={setMenuBul(setMenuler, duzenle.urunId)}
+              icerik={pIcerik}
+              urunMap={urunMap}
+              onChange={setPIcerik}
+            />
+          )}
+
           {/* Mutfak tercihleri — ürünün kategorisine göre gruplar (kebap/lahmacun…) */}
           <div className="mt-4 space-y-3">
-            {mutfakGruplari(urun?.category).map((grup) => (
+            {(pIcerik ? [] : mutfakGruplari(urun?.category)).map((grup) => (
               <div key={grup.baslik}>
                 <div className="mb-1.5 flex items-center gap-2 text-sm text-slate-400">
                   {grup.baslik}
@@ -1890,6 +2028,11 @@ function KalemGrubu({
                   <span className="shrink-0 text-slate-400">×{k.adet}</span>
                 )}
               </span>
+              {k.menuIcerik && (
+                <span className="text-[11px] leading-snug text-slate-400">
+                  {icerikOzeti(k.menuIcerik)}
+                </span>
+              )}
               {k.not && (
                 <span className="truncate text-[11px] text-amber-300/80">
                   {k.not}

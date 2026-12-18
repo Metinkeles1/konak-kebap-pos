@@ -122,16 +122,20 @@ export function fisKalemi(k: {
   porsiyon: number;
   not: string | null;
   kaynakMasa?: string | null;
+  menuAd?: string | null; // set menünün parçasıysa menünün adı (fişte not satırı)
 }): FisKalemi {
   const p = porsiyonEtiket(k.porsiyon);
   return {
     adet: k.adet,
     ad: k.urunAd,
     ...(p ? { porsiyon: p } : {}),
-    notlar: (k.not ?? '')
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean),
+    notlar: [
+      ...(k.not ?? '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean),
+      ...(k.menuAd ? [k.menuAd] : []),
+    ],
     ...(k.kaynakMasa ? { kaynak: k.kaynakMasa } : {}),
   };
 }

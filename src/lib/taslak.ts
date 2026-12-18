@@ -26,6 +26,7 @@ import { useSyncExternalStore } from 'react';
 import type { KalemDetay } from './adisyon';
 import type { Yazdirma } from './gonder';
 import { porsiyonFiyat } from './porsiyon';
+import { icerikAnahtari, type MenuKalemi } from './set-menu';
 import { pusherClient, TASLAK_KANAL, OLAY_TASLAK } from './pusher-client';
 
 // ─── Tipler ──────────────────────────────────────────────────────────────
@@ -40,6 +41,7 @@ export type TaslakKalem = {
   ikram: boolean;
   not: string | null;
   zaman: number; // eklenme (ms) — unutulma alarmı
+  menuIcerik?: MenuKalemi[] | null; // set menü satırı (eski depo kaydında yok)
 };
 
 // Masa siparişi masaId ile (adisyon yoksa sunucu açar), gel-al adisyonId ile.
@@ -53,6 +55,7 @@ type GonderKalem = {
   porsiyon: number;
   ikram: boolean;
   not: string | null;
+  menuIcerik: MenuKalemi[] | null;
 };
 
 // Uçuştaki (veya yarıda kalmış) parti: aynı anahtar + aynı içerikle tekrar denenir.
@@ -196,13 +199,27 @@ export function hedefAyarla(key: string, hedef: Hedef) {
   yaz(key, { ...s, hedef });
 }
 
-// Ürüne dokun: kilitli olmayan sade satır (tam, notsuz, ikramsız) varsa adet artar.
-export function taslakEkle(key: string, u: { id: string; name: string; price: number }) {
+// Ürüne dokun: kilitli olmayan sade satır (tam, notsuz, ikramsız; set menüde aynı
+// içerik) varsa adet artar. ayri=true → hep yeni satır ("seçerek ekle": o satır
+// özelleştirilecek). Dönüş: etkilenen satır.
+export function taslakEkle(
+  key: string,
+  u: { id: string; name: string; price: number; menuIcerik?: MenuKalemi[] | null },
+  ayri = false
+): TaslakKalem {
   const s = oku(key);
   const kilit = kilitliTidler(s);
-  const i = s.kalemler.findIndex(
-    (k) => !kilit.has(k.tid) && k.urunId === u.id && k.porsiyon === 1 && !k.ikram && !k.not
-  );
+  const i = ayri
+    ? -1
+    : s.kalemler.findIndex(
+        (k) =>
+          !kilit.has(k.tid) &&
+          k.urunId === u.id &&
+          k.porsiyon === 1 &&
+          !k.ikram &&
+          !k.not &&
+          icerikAnahtari(k.menuIcerik) === icerikAnahtari(u.menuIcerik)
+      );
   const kalemler =
     i >= 0
       ? s.kalemler.map((k, j) => (j === i ? { ...k, adet: k.adet + 1 } : k))
@@ -218,17 +235,19 @@ export function taslakEkle(key: string, u: { id: string; name: string; price: nu
             ikram: false,
             not: null,
             zaman: Date.now(),
+            menuIcerik: u.menuIcerik ?? null,
           },
         ];
   yaz(key, { ...s, kalemler, durum: s.durum === 'hata' && !s.giden ? 'hazir' : s.durum });
   sinyalTazele(key);
+  return kalemler[i >= 0 ? i : kalemler.length - 1];
 }
 
 // false = satır uçuşta (kilitli) ya da yok.
 export function taslakGuncelle(
   key: string,
   tid: number,
-  veri: Partial<Pick<TaslakKalem, 'adet' | 'porsiyon' | 'ikram' | 'not'>>
+  veri: Partial<Pick<TaslakKalem, 'adet' | 'porsiyon' | 'ikram' | 'not' | 'tamFiyat' | 'menuIcerik'>>
 ): boolean {
   const s = oku(key);
   if (kilitliTidler(s).has(tid) || !s.kalemler.some((k) => k.tid === tid)) return false;
@@ -257,6 +276,7 @@ export function taslakDetayi(k: TaslakKalem): KalemDetay {
     kaynakMasa: null,
     not: k.not,
     gonderilenAdet: 0,
+    menuIcerik: k.menuIcerik ?? null,
   };
 }
 
@@ -404,6 +424,7 @@ function partiOlustur(key: string, fis: boolean, bosOlabilir: boolean): boolean 
         porsiyon: k.porsiyon,
         ikram: k.ikram,
         not: k.not,
+        menuIcerik: k.menuIcerik ?? null,
       })),
     },
   });

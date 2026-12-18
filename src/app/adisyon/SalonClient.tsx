@@ -735,21 +735,32 @@ export function SalonClient({ initial }: { initial: SalonOzet | null }) {
           >
             📊 Gün Sonu
           </Link>
+          <Link
+            href="/adisyon/menuler"
+            title="Ramazan menüsü gibi set menüleri oluştur ve düzenle"
+            className="hidden rounded-lg border border-slate-700 px-3 py-1.5 text-sm text-slate-300 hover:bg-slate-800 md:inline-flex"
+          >
+            🌙 Menüler
+          </Link>
           <button
             onClick={menuSenkronizeEt}
             disabled={menuSenk}
             title="Paket sistemden menüyü (ürün/fiyat) çek"
             className="hidden rounded-lg border border-slate-700 px-3 py-1.5 text-sm text-slate-300 hover:bg-slate-800 disabled:opacity-50 md:inline-flex"
           >
-            {menuSenk ? '⏳ Senkronize…' : '🔄 Menüyü Senkronize Et'}
+            {menuSenk ? '⏳' : '🔄'}
+            <span className="ml-1 lg:hidden">Senkron</span>
+            <span className="ml-1 hidden lg:inline">
+              {menuSenk ? 'Senkronize…' : 'Menüyü Senkronize Et'}
+            </span>
           </button>
           <button
             onClick={refetch}
             aria-label="Yenile"
             className="rounded-lg border border-slate-700 px-3 py-1.5 text-sm text-slate-300 hover:bg-slate-800"
           >
-            <span className="md:hidden">⟳</span>
-            <span className="hidden md:inline">Yenile</span>
+            <span className="lg:hidden">⟳</span>
+            <span className="hidden lg:inline">Yenile</span>
           </button>
           <button
             onClick={toggleDuzenle}

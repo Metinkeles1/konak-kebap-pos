@@ -2,6 +2,7 @@ import { Prisma } from '@prisma/client';
 import { db } from './db';
 import { kalanHesapla } from './hesap';
 import { kayittanPorsiyon } from './porsiyon';
+import { icerikOku, type MenuKalemi } from './set-menu';
 
 // Adisyon detayını kurmak için gereken ortak include (hem masa hem gel-al loader).
 const adisyonInclude = {
@@ -26,6 +27,7 @@ export type KalemDetay = {
   // Fişli istasyona (Fırın yazıcısı) basılmış adet; null = özellik öncesi kayıt
   // (tamamı basılmış sayılır). Gönder sayacı: adet − gonderilenAdet.
   gonderilenAdet: number | null;
+  menuIcerik: MenuKalemi[] | null; // set menü satırında seçilen parçalar
 };
 
 export type IptalKaydi = {
@@ -78,6 +80,7 @@ export function kalemDetayi(k: Prisma.AdisyonKalemGetPayload<object>): KalemDeta
     kaynakMasa: k.kaynakMasa,
     not: k.not,
     gonderilenAdet: k.gonderilenAdet,
+    menuIcerik: icerikOku(k.menuIcerik),
   };
 }
 

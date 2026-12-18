@@ -164,6 +164,11 @@ function MasaKarti({ a }: { a: GecmisAdisyon }) {
                         ikram
                       </span>
                     )}
+                    {k.menuOzet && (
+                      <span className="block truncate pl-5 text-[11px] text-slate-500">
+                        {k.menuOzet}
+                      </span>
+                    )}
                   </span>
                   <span className="tabular-nums text-slate-400">
                     {k.ikram ? '—' : para(k.birimFiyat * k.adet)}

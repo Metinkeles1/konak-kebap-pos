@@ -15,6 +15,8 @@ import {
   type TaslakGirdi,
   type Yazdirma,
 } from '@/lib/gonder';
+import { menuBirimFiyat, setMenuBul } from '@/lib/set-menu';
+import { getSetMenuler } from '@/lib/set-menu-db';
 import { olcumBaslat } from '@/lib/olcum';
 import { tetikle } from '@/lib/pusher-server';
 import { SALON_KANAL, OLAY_MASA, MUTFAK_KANAL, OLAY_MUTFAK } from '@/lib/realtime';
@@ -78,8 +80,9 @@ export async function POST(req: Request) {
   // Menü (cache'li) + fiş istasyonları (taze; Ayarlar'daki son değişiklik geçerli).
   // İstasyon listesi alınamazsa KAYIT yine yapılır, yalnız fiş basılamaz.
   // Fiş istenmediyse paket sistemine hiç gidilmez.
-  const [menu, istasyonlar] = await Promise.all([
+  const [menu, setMenuler, istasyonlar] = await Promise.all([
     getMenu(),
+    kalemler.some((k) => k.menuIcerik) ? getSetMenuler() : [],
     fisIste
       ? fisIstasyonlariTaze().catch((e: Error) => {
           console.error('[adisyon/gonder] istasyonlar alınamadı:', e.message);
@@ -89,6 +92,15 @@ export async function POST(req: Request) {
   ]);
   const fiyatMap = new Map(menu.map((u) => [u.id, u.price]));
   const katMap = new Map(menu.map((u) => [u.id, u.category]));
+  // Set menüde fiyat güncel tanım + seçilen içerikten hesaplanır; tanım bu arada
+  // değiştiyse/silindiyse garsonun ekranda gördüğü fiyat geçerlidir.
+  const guncelFiyat = (k: TaslakGirdi): number | undefined => {
+    if (!k.menuIcerik) return fiyatMap.get(k.urunId);
+    const tanim = setMenuBul(setMenuler, k.urunId);
+    return tanim
+      ? (menuBirimFiyat(tanim, k.menuIcerik, (id) => fiyatMap.get(id)) ?? undefined)
+      : undefined;
+  };
   olcum.adim('hazirlik');
 
   type Sonuc = {
@@ -137,7 +149,7 @@ export async function POST(req: Request) {
           // Önce anahtar: aynı anahtarla eşzamanlı ikinci istek burada bekler ve
           // unique çakışması alır (kalem yazmadan) → aşağıda tekrar denenir.
           await tx.gonderim.create({ data: { anahtar, adisyonId } });
-          await taslakKalemleriYaz(tx, adisyonId, kalemler, (id) => fiyatMap.get(id));
+          await taslakKalemleriYaz(tx, adisyonId, kalemler, guncelFiyat);
           await toplamYenidenHesapla(tx, adisyonId);
           yazildi = true;
         }

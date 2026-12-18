@@ -2,8 +2,9 @@
 
 import React, { useMemo, useSyncExternalStore } from 'react';
 import type { AdisyonDetay, KalemDetay } from '@/lib/adisyon';
-import { ISTASYON_SIRA, ISTASYONLAR, istasyonBul, mutfagaGider } from '@/lib/mutfak';
+import { ISTASYON_SIRA, ISTASYONLAR, istasyonBul } from '@/lib/mutfak';
 import { porsiyonEtiket } from '@/lib/porsiyon';
+import { mutfakParcalari } from '@/lib/set-menu';
 
 // Mutfak (sipariş) fişi — 80mm termal yazıcı. Hesap fişinden AYRI: fiyat YOK,
 // sadece adet + ürün + pişirme tercihleri büyük puntoyla. Kalemler istasyona
@@ -20,7 +21,12 @@ const Divider = ({ kalin }: { kalin?: boolean }) => (
 );
 
 // Tek kalem satırı — büyük adet kutusu + ürün adı + alt satırlarda tercihler.
-function KalemSatiri({ k }: { k: KalemDetay }) {
+type FisSatiri = Pick<KalemDetay, 'urunAd' | 'porsiyon' | 'adet' | 'not' | 'kaynakMasa'> & {
+  anahtar: string;
+  menuAd: string | null; // set menünün parçasıysa menünün adı
+};
+
+function KalemSatiri({ k }: { k: FisSatiri }) {
   const notlar = (k.not ?? '')
     .split(',')
     .map((s) => s.trim())
@@ -52,6 +58,9 @@ function KalemSatiri({ k }: { k: KalemDetay }) {
           » {n}
         </div>
       ))}
+      {k.menuAd && (
+        <div style={{ fontSize: '11px', fontWeight: 400, margin: '1px 0 0 36px' }}>[{k.menuAd}]</div>
+      )}
       {k.kaynakMasa && (
         <div style={{ fontSize: '11px', fontWeight: 400, margin: '1px 0 0 36px' }}>
           ({k.kaynakMasa}&apos;ten)
@@ -82,15 +91,15 @@ export function MutfakFisi({
 
   // Kalemleri istasyona göre grupla — sadece mutfağa giden kategoriler (içecek/tatlı hariç).
   const istasyonGruplari = useMemo(() => {
-    const m = new Map<string, KalemDetay[]>();
+    const m = new Map<string, FisSatiri[]>();
     for (const k of detay.kalemler) {
-      const kat = kategoriBul(k.urunId);
-      if (!mutfagaGider(kat)) continue;
-      const ist = istasyonBul(kat);
-      if (!ist) continue;
-      const arr = m.get(ist.key) ?? [];
-      arr.push(k);
-      m.set(ist.key, arr);
+      mutfakParcalari(k).forEach((p, i) => {
+        const ist = istasyonBul(kategoriBul(p.urunId));
+        if (!ist) return;
+        const arr = m.get(ist.key) ?? [];
+        arr.push({ ...p, anahtar: `${k.id}:${i}`, adet: k.adet * p.adet, kaynakMasa: k.kaynakMasa });
+        m.set(ist.key, arr);
+      });
     }
     // Tanımlı sırayla (izgara, fırın, ocak) döndür.
     return ISTASYON_SIRA.filter((key) => m.has(key)).map((key) => ({
@@ -193,7 +202,7 @@ export function MutfakFisi({
                 <Divider />
 
                 {kalemler.map((k) => (
-                  <KalemSatiri key={k.id} k={k} />
+                  <KalemSatiri key={k.anahtar} k={k} />
                 ))}
               </div>
             ))

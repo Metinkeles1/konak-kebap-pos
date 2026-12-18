@@ -829,7 +829,7 @@ function SiparisKart({
                 </div>
               )}
               {normal.map((k) => (
-                <KalemSatiri key={k.id} k={k} />
+                <KalemSatiri key={k.anahtar} k={k} />
               ))}
               {ekler.length > 0 && (
                 <>
@@ -837,7 +837,7 @@ function SiparisKart({
                     ＋ Ek sipariş
                   </div>
                   {ekler.map((k) => (
-                    <KalemSatiri key={k.id} k={k} ek />
+                    <KalemSatiri key={k.anahtar} k={k} ek />
                   ))}
                 </>
               )}
@@ -909,6 +909,9 @@ function KalemSatiri({ k, ek }: { k: MutfakKalem; ek?: boolean }) {
             </span>
           )}
         </span>
+        {k.menuAd && (
+          <span className="mt-0.5 block text-[12px] font-semibold text-violet-300">{k.menuAd}</span>
+        )}
         {k.cipler.length > 0 && (
           <span className="mt-1.5 flex flex-wrap gap-1.5">
             {k.cipler.map((c) => (

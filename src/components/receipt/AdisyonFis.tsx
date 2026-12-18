@@ -4,6 +4,7 @@ import React, { useMemo, useSyncExternalStore } from 'react';
 import type { AdisyonDetay, KalemDetay } from '@/lib/adisyon';
 import { para } from '@/lib/format';
 import { porsiyonEtiket } from '@/lib/porsiyon';
+import { parcaMetni } from '@/lib/set-menu';
 
 // Termal hesap fişi — 80mm yazıcı (basılabilir ~72mm). Paket fişiyle aynı iskelet,
 // içerik adisyona göre (masa + kalemler + KALAN). Baskı: window.print() + @media print.
@@ -89,6 +90,11 @@ function KalemSatiri({ k }: { k: KalemDetay }) {
           <span style={{ fontWeight: 400, fontSize: '0.85em' }}> ({porsiyonEtiket(k.porsiyon)})</span>
         )}
         {k.ikram && <span style={{ fontWeight: 400, fontSize: '0.85em' }}> (İkram)</span>}
+        {k.menuIcerik?.map((p) => (
+          <span key={p.bolumId} style={{ display: 'block', fontWeight: 400, fontSize: '0.85em' }}>
+            - {parcaMetni({ ...p, not: null })}
+          </span>
+        ))}
       </span>
       <span style={{ textAlign: 'center', whiteSpace: 'nowrap' }}>x{k.adet}</span>
       <span style={{ textAlign: 'right', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums', fontWeight: 700 }}>

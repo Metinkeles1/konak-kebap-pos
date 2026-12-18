@@ -2,7 +2,8 @@ import { after, NextResponse } from 'next/server';
 import type { Prisma } from '@prisma/client';
 import { db } from '@/lib/db';
 import { getMenu } from '@/lib/menu';
-import { duzenlemeBasimKarari, fisIstasyonuBul, istasyonBul, mutfagaGider } from '@/lib/mutfak';
+import { fisParcalari } from '@/lib/gonder';
+import { duzenlemeBasimKarari, istasyonBul } from '@/lib/mutfak';
 import {
   bekleyenFisleriIlet,
   fisBasligi,
@@ -12,6 +13,7 @@ import {
   type IstasyonFisi,
 } from '@/lib/paket-fis';
 import { istektenPorsiyon, kayittanPorsiyon, porsiyonFiyat, yarimMi } from '@/lib/porsiyon';
+import { icerikOku, mutfakParcalari, parcaFarki, type KalemParcasi } from '@/lib/set-menu';
 import { kapatKontrol, toplamYenidenHesapla } from '@/lib/hesap';
 import { tetikle } from '@/lib/pusher-server';
 import {
@@ -32,7 +34,8 @@ import {
 // FİŞ BASAN İSTASYON (paket sistemi → Ayarlar → İstasyonlar, örn. Fırın):
 // basılmış (gonderilenAdet) bir kalem silinir/azaltılırsa fark kadar İPTAL
 // fişi; notu/porsiyonu değişirse eski→yeni DEĞİŞİKLİK fişi ANINDA basılır
-// (fırıncı boşuna yapmasın). Henüz gönderilmemiş adet için fiş çıkmaz — zaten
+// (fırıncı boşuna yapmasın). Set menü satırında parçalar istasyonlarına ayrılır;
+// yalnız içeriği değişen istasyona fiş çıkar. Henüz gönderilmemiş adet için fiş çıkmaz — zaten
 // basılmadı. Fiş, kalem güncellemesiyle aynı transaction'da giden kutusuna
 // (FisGiden) yazılır ve yanıttan sonra paket sistemine iletilir (bkz. paket-fis.ts).
 export async function POST(req: Request) {
@@ -48,7 +51,7 @@ export async function POST(req: Request) {
   // İkisi de cache'li. istasyonlar null = paket sistemine şu an ulaşılamıyor →
   // fiş kararı verilmez (gonderilenAdet'e dokunulmaz), düzenleme yine kaydolur.
   const [menu, istasyonlar] = await Promise.all([getMenu(), fisIstasyonlari()]);
-  const katBul = (urunId: string) => menu.find((u) => u.id === urunId)?.category;
+  const katMap = new Map(menu.map((u) => [u.id, u.category]));
 
   const sonuc = await db.$transaction(async (tx) => {
     const kalem = await tx.adisyonKalem.findUnique({
@@ -66,6 +69,7 @@ export async function POST(req: Request) {
         not: true,
         kaynakMasa: true,
         gonderilenAdet: true,
+        menuIcerik: true,
         adisyon: { select: { tip: true, masa: { select: { ad: true } }, etiket: true } },
       },
     });
@@ -74,52 +78,87 @@ export async function POST(req: Request) {
     const adisyonId = kalem.adisyonId;
 
     const adetN = Number(adet) > 0 ? Number(adet) : 1;
-    // Mutfak iptal/azaltma uyarısı için bilgi (kategori kontrolü tx dışında).
-    const iptalBilgi = {
-      urunId: kalem.urunId,
-      urunAd: kalem.urunAd,
-      masaAd: kalem.adisyon.masa?.ad ?? kalem.adisyon.etiket ?? 'Gel-Al',
-      sil: !!sil,
-      eksilen: sil ? kalem.adet : kalem.adet - adetN, // kaç adet düştü
-    };
+    // Set menü satırının içeriği (yeni içerik gelmezse eskisi korunur).
+    const eskiIcerik = icerikOku(kalem.menuIcerik);
+    const yeniIcerik = eskiIcerik && (icerikOku(govde.menuIcerik) ?? eskiIcerik);
 
-    // --- Fiş basan istasyon: basılmış adet değiştiyse İPTAL / DEĞİŞİKLİK fişi ---
-    const fisIst = istasyonlar ? fisIstasyonuBul(istasyonlar, kalem.urunId, katBul(kalem.urunId)) : null;
-    const yeniPorsiyon = istektenPorsiyon(govde);
+    const yeniPorsiyon = eskiIcerik ? 1 : istektenPorsiyon(govde);
     const yeniNot = typeof not === 'string' && not.trim() ? not.trim() : null;
     const eskiPorsiyon = kayittanPorsiyon(kalem);
+    const eskiSatir = { ...kalem, porsiyon: eskiPorsiyon, menuIcerik: eskiIcerik };
+    const yeniSatir = { ...kalem, porsiyon: yeniPorsiyon, not: yeniNot, menuIcerik: yeniIcerik };
+
+    // Mutfak iptal/azaltma uyarısı (istasyon ayrımı tx dışında): silinen/azalan
+    // satırın parçaları ya da set menüden çıkan/değişen ürünler.
+    const uyari: { tur: 'iptal' | 'azalt'; parcalar: KalemParcasi[]; carpan: number } = sil
+      ? { tur: 'iptal', parcalar: mutfakParcalari(eskiSatir), carpan: kalem.adet }
+      : kalem.adet > adetN
+        ? { tur: 'azalt', parcalar: mutfakParcalari(eskiSatir), carpan: kalem.adet - adetN }
+        : {
+            tur: 'iptal',
+            parcalar: eskiIcerik
+              ? mutfakParcalari(eskiSatir).filter(
+                  (p) =>
+                    !mutfakParcalari(yeniSatir).some(
+                      (y) => y.urunId === p.urunId && y.porsiyon === p.porsiyon && y.adet === p.adet
+                    )
+                )
+              : [],
+            carpan: kalem.adet,
+          };
+    const masaAd = kalem.adisyon.masa?.ad ?? kalem.adisyon.etiket ?? 'Gel-Al';
+
+    // --- Fiş basan istasyon: basılmış adet değiştiyse İPTAL / DEĞİŞİKLİK fişi ---
+    const eskiFisli = istasyonlar ? fisParcalari(eskiSatir, istasyonlar, katMap) : [];
+    const yeniFisli =
+      istasyonlar && !sil ? fisParcalari({ ...yeniSatir, yarim: false }, istasyonlar, katMap) : [];
     // Güncellemede yazılacak gonderilenAdet (fiş basmayan istasyonda dokunulmaz).
     let yeniBasilmis: number | undefined;
     let fisVar = false;
-    if (fisIst) {
-      const karar = duzenlemeBasimKarari(
-        { adet: kalem.adet, porsiyon: eskiPorsiyon, not: kalem.not, gonderilenAdet: kalem.gonderilenAdet },
-        sil ? null : { adet: adetN, porsiyon: yeniPorsiyon, not: yeniNot }
-      );
+    if (eskiFisli.length > 0 || yeniFisli.length > 0) {
+      const karar = duzenlemeBasimKarari(eskiSatir, sil ? null : { ...yeniSatir, adet: adetN });
       yeniBasilmis = karar.gonderilenAdet;
-      const eski = (n: number) =>
-        fisKalemi({ ...kalem, adet: n, porsiyon: eskiPorsiyon });
-      let fis: IstasyonFisi | null = null;
-      if (karar.fis?.tur === 'iptal') {
-        fis = { istasyonId: fisIst.id, tur: 'iptal', kalemler: [eski(karar.fis.adet)] };
-      } else if (karar.fis?.tur === 'degisiklik') {
-        fis = {
-          istasyonId: fisIst.id,
-          tur: 'degisiklik',
-          kalemler: [eski(kalem.gonderilenAdet ?? kalem.adet)],
-          yeni: [fisKalemi({ ...kalem, adet: karar.gonderilenAdet, porsiyon: yeniPorsiyon, not: yeniNot })],
-        };
+      const satirlar = (parcalar: KalemParcasi[], n: number) =>
+        parcalar.map((p) => fisKalemi({ ...p, kaynakMasa: kalem.kaynakMasa, adet: n * p.adet }));
+      const fisler: IstasyonFisi[] = [];
+      const istIdler = new Set([...eskiFisli, ...yeniFisli].map((x) => x.ist.id));
+      for (const istasyonId of karar.fis ? istIdler : []) {
+        const eski = eskiFisli.filter((x) => x.ist.id === istasyonId).map((x) => x.parca);
+        const yeni = yeniFisli.filter((x) => x.ist.id === istasyonId).map((x) => x.parca);
+        if (karar.fis?.tur === 'iptal') {
+          if (eski.length) {
+            fisler.push({ istasyonId, tur: 'iptal', kalemler: satirlar(eski, karar.fis.adet) });
+          }
+          continue;
+        }
+        // DEĞİŞİKLİK: adet de değiştiyse istasyonun tüm parçaları, yoksa yalnız farklı olanlar.
+        const basilmis = kalem.gonderilenAdet ?? kalem.adet;
+        const ayniAdet = basilmis === karar.gonderilenAdet;
+        const giden = ayniAdet ? parcaFarki(eski, yeni) : eski;
+        const gelen = ayniAdet ? parcaFarki(yeni, eski) : yeni;
+        if (giden.length && gelen.length) {
+          fisler.push({
+            istasyonId,
+            tur: 'degisiklik',
+            kalemler: satirlar(giden, basilmis),
+            yeni: satirlar(gelen, karar.gonderilenAdet),
+          });
+        } else if (giden.length) {
+          fisler.push({ istasyonId, tur: 'iptal', kalemler: satirlar(giden, basilmis) });
+        } else if (gelen.length) {
+          fisler.push({ istasyonId, tur: 'ek', kalemler: satirlar(gelen, karar.gonderilenAdet) });
+        }
       }
-      if (fis) {
+      if (fisler.length) {
         const fg: FisGovdesi = {
           ...fisBasligi(kalem.adisyon),
           zaman: new Date().toISOString(),
-          fisler: [fis],
+          fisler,
         };
         await tx.fisGiden.create({
           data: {
             govde: fg as unknown as Prisma.InputJsonValue,
-            ozet: `${fg.masa} · ${fisIst.ad} ${fis.tur} ${kalem.urunAd}`,
+            ozet: `${fg.masa} · ${fisler.map((f) => f.tur).join('+')} ${kalem.urunAd}`,
           },
         });
         fisVar = true;
@@ -153,6 +192,7 @@ export async function POST(req: Request) {
           yarim: yarimMi(p),
           ikram: !!ikram,
           not: yeniNot,
+          ...(yeniIcerik ? { menuIcerik: yeniIcerik } : {}),
           ...(yeniBasilmis !== undefined ? { gonderilenAdet: yeniBasilmis } : {}),
         },
       });
@@ -160,7 +200,7 @@ export async function POST(req: Request) {
 
     await toplamYenidenHesapla(tx, adisyonId);
     const k = await kapatKontrol(tx, adisyonId);
-    return { ...k, iptalBilgi, fisVar };
+    return { ...k, uyari, masaAd, fisVar };
   });
 
   await tetikle(
@@ -175,18 +215,22 @@ export async function POST(req: Request) {
 
   // İptal/azaltma uyarısı — mutfağa gitmiş bir kalem silindiyse/azaltıldıysa
   // mutfak ekranını uyar (israf önleme). İçecek/tatlı gibi mutfağa gitmeyenler atlanır.
-  const b = sonuc.iptalBilgi;
-  if (b.eksilen > 0) {
-    const kat = katBul(b.urunId);
-    if (mutfagaGider(kat)) {
-      await tetikle(MUTFAK_KANAL, OLAY_MUTFAK_IPTAL, {
-        istasyon: istasyonBul(kat)?.key ?? null,
-        masaAd: b.masaAd,
-        urunAd: b.urunAd,
-        adet: b.eksilen,
-        tur: b.sil ? 'iptal' : 'azalt',
-      });
-    }
+  // Set menüde istasyon başına tek uyarı.
+  const { uyari, masaAd } = sonuc;
+  const istasyonaGore = new Map<string, KalemParcasi[]>();
+  for (const p of uyari.parcalar) {
+    const ist = istasyonBul(katMap.get(p.urunId));
+    if (ist) istasyonaGore.set(ist.key, [...(istasyonaGore.get(ist.key) ?? []), p]);
+  }
+  for (const [istasyon, ps] of istasyonaGore) {
+    const tek = ps.length === 1;
+    await tetikle(MUTFAK_KANAL, OLAY_MUTFAK_IPTAL, {
+      istasyon,
+      masaAd,
+      urunAd: ps.map((p) => (tek || p.adet === 1 ? p.urunAd : `${p.adet}× ${p.urunAd}`)).join(' + '),
+      adet: tek ? uyari.carpan * ps[0].adet : uyari.carpan,
+      tur: uyari.tur,
+    });
   }
 
   return NextResponse.json({ ok: true, kapandi: sonuc.kapandi });
