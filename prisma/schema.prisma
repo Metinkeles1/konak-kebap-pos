@@ -62,6 +62,10 @@ model Bolge {
   odaW Int    @default(0)
   odaH Int    @default(0)
 
+  // Düzenle modunda kaldırılan bölge: satır (ve masaların hesap geçmişi) durur,
+  // salonda görünmez, geri getirilebilir. Görünürlük kuralı: src/lib/gorunur.ts
+  silindi Boolean @default(false)
+
   masalar Masa[]
 }
 
@@ -79,6 +83,9 @@ model Masa {
   sekil    String @default("kare") // "kare" | "yuvarlak" | "dikdortgen"
   tip      String @default("masa") // "masa" | "kasa" (kasa = tıklanamaz mobilya, sayıma girmez)
   kapasite Int    @default(4) // oturma kapasitesi (kişi); sadece tip="masa" için anlamlı
+
+  // Krokiden silinen masa: geçmiş hesapları masa adını kaybetmesin diye satır durur.
+  silindi Boolean @default(false)
 
   adisyonlar Adisyon[]
 

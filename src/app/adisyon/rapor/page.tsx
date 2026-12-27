@@ -1,6 +1,7 @@
 import Link from 'next/link';
 import { getGunSonu } from '@/lib/rapor';
 import { para } from '@/lib/format';
+import type { SatisUrun } from '@/lib/satis';
 
 export const dynamic = 'force-dynamic'; // canlı veri
 
@@ -12,6 +13,18 @@ function tarihEtiket(tarih: string): string {
     month: 'long',
     year: 'numeric',
   });
+}
+
+// "3 yarım · 2 bir buçuk · 1 set menüden · +1 ikram"
+function urunDetay(u: SatisUrun): string {
+  return [
+    u.yarim > 0 && `${u.yarim} yarım`,
+    u.birBucuk > 0 && `${u.birBucuk} bir buçuk`,
+    u.menuden > 0 && `${u.menuden} set menüden`,
+    u.ikram > 0 && `+${u.ikram} ikram`,
+  ]
+    .filter(Boolean)
+    .join(' · ');
 }
 
 export default async function RaporPage({
@@ -101,6 +114,79 @@ export default async function RaporPage({
               <b className="tabular-nums text-slate-200">{para(r.ortalama)}</b>
             </span>
           </div>
+        </section>
+
+        {/* Ne sattık — kategori özeti + ürün ürün adetler */}
+        <section>
+          <h2 className="mb-2 text-sm font-semibold uppercase tracking-wide text-slate-400">
+            Ne sattık?
+          </h2>
+          {r.satislar.length === 0 ? (
+            <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4 text-center text-sm text-slate-400">
+              Bu gün için ürün satışı yok.
+            </div>
+          ) : (
+            <>
+              <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
+                {r.satislar.map((g) => (
+                  <a
+                    key={g.key}
+                    href={`#satis-${g.key}`}
+                    className="rounded-xl border border-slate-800 bg-slate-900/50 p-3 text-center hover:bg-slate-800"
+                  >
+                    <div className="text-2xl font-extrabold tabular-nums text-amber-300">
+                      {g.adet}
+                    </div>
+                    <div className="mt-0.5 text-xs text-slate-300">{g.baslik}</div>
+                  </a>
+                ))}
+              </div>
+
+              <div className="mt-3 space-y-3">
+                {r.satislar.map((g) => (
+                  <div
+                    key={g.key}
+                    id={`satis-${g.key}`}
+                    className="scroll-mt-28 overflow-hidden rounded-xl border border-slate-800"
+                  >
+                    <div className="flex items-center justify-between bg-slate-800/60 px-3 py-2 text-sm font-bold">
+                      <span>
+                        {g.baslik}
+                        <span className="ml-2 tabular-nums text-amber-300">{g.adet} adet</span>
+                      </span>
+                      <span className="tabular-nums text-slate-200">{g.tutar > 0 ? para(g.tutar) : '—'}</span>
+                    </div>
+                    {g.urunler.map((u) => {
+                      const detay = urunDetay(u);
+                      return (
+                        <div
+                          key={u.urunId}
+                          className="flex items-center gap-3 border-t border-slate-800 bg-slate-900/50 px-3 py-2 text-sm"
+                        >
+                          <b className="w-9 shrink-0 text-right text-base tabular-nums text-amber-300">
+                            {u.adet}
+                          </b>
+                          <span className="min-w-0 flex-1 text-slate-200">
+                            {u.ad}
+                            {detay && (
+                              <span className="block text-[11px] text-slate-400">{detay}</span>
+                            )}
+                          </span>
+                          <span className="shrink-0 tabular-nums text-slate-300">
+                            {u.tutar > 0 ? para(u.tutar) : '—'}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ))}
+              </div>
+              <p className="mt-2 text-xs text-slate-500">
+                O gün girilen tüm siparişler sayılır (henüz ödenmemiş açık masalar dahil).
+                Tutarlar indirim öncesidir; bu yüzden toplamı cirodan farklı olabilir.
+              </p>
+            </>
+          )}
         </section>
 
         {/* Ödeme aracına göre */}

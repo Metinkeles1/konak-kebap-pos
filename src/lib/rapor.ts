@@ -7,6 +7,7 @@
 import { db } from './db';
 import { gunAraligi, gunKaydir, istanbulTarih } from './gun';
 import { ODEME_ARACLARI } from './odeme';
+import { getSatislar, type SatisGrubu } from './satis';
 
 const YONTEMLER = [
   { key: 'tam', label: 'Tüm masa (tam)' },
@@ -37,6 +38,7 @@ export type GunSonu = {
   iptal: number;
   ikram: number;
   indirim: number;
+  satislar: SatisGrubu[]; // ne sattık: kategori → ürün adetleri
 };
 
 export async function getGunSonu(tarihStr?: string): Promise<GunSonu> {
@@ -56,6 +58,7 @@ export async function getGunSonu(tarihStr?: string): Promise<GunSonu> {
     indirimAgg,
     ikramKalemler,
     satisAdisyonlar,
+    satislar,
   ] = await Promise.all([
     db.tahsilat.groupBy({
       by: ['arac'],
@@ -88,6 +91,7 @@ export async function getGunSonu(tarihStr?: string): Promise<GunSonu> {
       distinct: ['adisyonId'],
       select: { adisyonId: true },
     }),
+    getSatislar(gte, lt),
   ]);
 
   const aracSum = new Map(
@@ -132,5 +136,6 @@ export async function getGunSonu(tarihStr?: string): Promise<GunSonu> {
     iptal: Number(iptalAgg._sum.tutar ?? 0),
     ikram,
     indirim: Number(indirimAgg._sum.indirim ?? 0),
+    satislar,
   };
 }

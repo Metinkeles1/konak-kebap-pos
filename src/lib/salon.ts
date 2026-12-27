@@ -1,4 +1,5 @@
 import { db } from './db';
+import { GORUNUR_BOLGE, GORUNUR_MASA } from './gorunur';
 import { gunAraligi } from './gun';
 import { kalanHesapla } from './hesap';
 import type {
@@ -12,11 +13,13 @@ import type {
 // Floor-plan verisi: bölgeler + masalar + her masanın açık adisyon özeti + üst özet.
 // Hem /adisyon sayfası (SSR) hem /api/salon (realtime refetch) bunu kullanır.
 export async function getSalon(): Promise<SalonOzet> {
-  const [bolgeler, gelalRows] = await Promise.all([
+  const [bolgeler, gelalRows, kaldirilanBolgeler] = await Promise.all([
     db.bolge.findMany({
+      where: GORUNUR_BOLGE,
       orderBy: { sira: 'asc' },
       include: {
         masalar: {
+          where: GORUNUR_MASA,
           orderBy: { id: 'asc' },
           include: {
             adisyonlar: {
@@ -32,6 +35,12 @@ export async function getSalon(): Promise<SalonOzet> {
       where: { tip: 'gelal', durum: 'acik' },
       orderBy: { id: 'asc' },
       include: { kalemler: true, tahsilatlar: true },
+    }),
+    // Düzenle modundaki "geri getir" listesi.
+    db.bolge.findMany({
+      where: { silindi: true },
+      orderBy: { sira: 'asc' },
+      select: { id: true, ad: true },
     }),
   ]);
 
@@ -162,6 +171,7 @@ export async function getSalon(): Promise<SalonOzet> {
 
   return {
     bolgeler: bolgeOzet,
+    kaldirilanBolgeler,
     gelaller,
     ozet: {
       bos,

@@ -73,10 +73,18 @@ export async function getMenu(): Promise<Urun[]> {
   return menu.length > 0 ? menu : SNAPSHOT.filter((u) => u.available);
 }
 
+// urunId → kategori; satıştan kaldırılmış ürünler dahil (rapor geçmişe bakar).
+export async function getKategoriler(): Promise<Map<string, string>> {
+  const satirlar = await db.urun.findMany({ select: { id: true, category: true } });
+  return new Map([...SNAPSHOT, ...satirlar].map((u) => [u.id, u.category]));
+}
+
 // Kategoriye göre grupla (boş gruplar atlanır)
 // Paket sisteminde açılan ama burada tanımlı olmayan kategori SONA eklenir: yeni
 // kategorideki ürünler garson ekranında sessizce kaybolmasın.
-export function grupla(urunler: Urun[]): UrunGrubu[] {
+export function grupla<T extends { category: string }>(
+  urunler: readonly T[]
+): { key: string; baslik: string; urunler: T[] }[] {
   const tanimsiz = [...new Set(urunler.map((u) => u.category))].filter((c) => !SIRA.includes(c));
   return [...SIRA, ...tanimsiz].map((c) => ({
     key: c,

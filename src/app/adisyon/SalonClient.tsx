@@ -57,7 +57,8 @@ type Onay =
   | { tip: 'tasi'; src: MasaOzet; tgt: MasaOzet }
   | { tip: 'birlestir'; src: MasaOzet; tgt: MasaOzet }
   | { tip: 'ode'; masa: MasaOzet }
-  | { tip: 'sil'; masa: MasaOzet };
+  | { tip: 'sil'; masa: MasaOzet }
+  | { tip: 'bolgeSil'; bolge: BolgeOzet };
 type HedefMod = { tip: 'tasi' | 'birlestir'; src: MasaOzet };
 type Menu = { masa: MasaOzet; x: number; y: number };
 // Görünüm: bir kat'ı bütün (tüm bölgeler yan yana) ya da tek bölge göster.
@@ -115,7 +116,7 @@ export function SalonClient({ initial }: { initial: SalonOzet | null }) {
   // (snapshot↔taze arası) görünsün; sonraki canlı yenilemelerde sessiz kalsın.
   const [taze, setTaze] = useState(false);
   const varsayilanKuruldu = useRef(initial != null);
-  const [gorunum, setGorunum] = useState<Gorunum>(() => varsayilanGorunum(baslangic));
+  const [secilenGorunum, setGorunum] = useState<Gorunum>(() => varsayilanGorunum(baslangic));
   const [gelalModu, setGelalModu] = useState(false); // Gel-Al sekmesi aktif mi
   const [gelalBekleyen, setGelalBekleyen] = useState(false); // "Yeni Gel-Al" oluşturuluyor
   const [duzenle, setDuzenle] = useState(false);
@@ -325,6 +326,18 @@ export function SalonClient({ initial }: { initial: SalonOzet | null }) {
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);
   }, [refetch]);
+
+  // Seçili bölge/kat artık yoksa (bu ya da başka cihazda krokiden kaldırıldı)
+  // boş ekranda kalma; geçerli bir görünüme düş.
+  const gorunum = useMemo<Gorunum>(() => {
+    const g = secilenGorunum;
+    if (g.tip === 'bolge') {
+      return data.bolgeler.some((b) => b.id === g.id) ? g : varsayilanGorunum(data);
+    }
+    const katta = data.bolgeler.filter((b) => b.kat === g.kat);
+    if (katta.length > 1) return g;
+    return katta[0] ? { tip: 'bolge', id: katta[0].id } : varsayilanGorunum(data);
+  }, [secilenGorunum, data]);
 
   // Katlar (sıralı, benzersiz) — sekme grupları.
   const katlar = useMemo(() => {
@@ -610,10 +623,40 @@ export function SalonClient({ initial }: { initial: SalonOzet | null }) {
     else if (tgt.adisyon) setOnay({ tip: 'birlestir', src, tgt });
   }, []);
 
+  // Bölgeyi krokiden kaldır / geri getir. Kaldırma ekranda anında uygulanır;
+  // sunucu reddederse sondaki refetch bölgeyi geri çizer.
+  const bolgeKaldir = useCallback(
+    async (id: number, kaldir: boolean) => {
+      if (kaldir) {
+        setSeciliMasaId(null);
+        setData((d) => ({ ...d, bolgeler: d.bolgeler.filter((b) => b.id !== id) }));
+      }
+      try {
+        const res = await fetch('/api/bolge/kaldir', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ id, kaldir }),
+        });
+        if (!res.ok) {
+          const j = await res.json().catch(() => null);
+          alert(j?.error ?? 'İşlem yapılamadı.');
+        }
+      } catch {
+        alert('Bağlantı hatası, işlem yapılamadı.');
+      }
+      refetch();
+    },
+    [refetch]
+  );
+
   const onayUygula = useCallback(async () => {
     if (!onay) return;
     const o = onay;
     setOnay(null);
+    if (o.tip === 'bolgeSil') {
+      await bolgeKaldir(o.bolge.id, true);
+      return;
+    }
     try {
       if (o.tip === 'tasi' && o.src.adisyon) {
         await fetch('/api/masa/tasi', {
@@ -653,7 +696,7 @@ export function SalonClient({ initial }: { initial: SalonOzet | null }) {
       /* yut */
     }
     refetch();
-  }, [onay, refetch, seciliMasaId]);
+  }, [onay, refetch, seciliMasaId, bolgeKaldir]);
 
   // Kat krokisinin toplam ölçüsü = tüm oda çerçevelerinin sınır kutusu.
   const { w, h } = useMemo(() => {
@@ -1035,6 +1078,17 @@ export function SalonClient({ initial }: { initial: SalonOzet | null }) {
                       <span className="pointer-events-none absolute left-4 top-2.5 z-0 text-[11px] font-semibold uppercase tracking-[0.3em] text-sky-300/35">
                         {oda.bolge.ad}
                       </span>
+                      {duzenle && (
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setOnay({ tip: 'bolgeSil', bolge: oda.bolge });
+                          }}
+                          className="absolute bottom-2 right-2 z-20 rounded-lg border border-rose-400/40 bg-slate-900/90 px-2.5 py-1 text-xs font-semibold text-rose-200 hover:bg-rose-500/25"
+                        >
+                          🗑 Bölgeyi Kaldır
+                        </button>
+                      )}
 
                       {oda.bolge.masalar.map((m) =>
                         duzenle ? (
@@ -1235,9 +1289,21 @@ export function SalonClient({ initial }: { initial: SalonOzet | null }) {
               </button>
             </>
           ) : (
-            <span className="text-sm text-slate-400">
-              Ekle ile masa/eleman koy · seç → ad·şekil·kapasite · sürükle → taşı
-            </span>
+            <>
+              <span className="text-sm text-slate-400">
+                Ekle ile masa/eleman koy · seç → ad·şekil·kapasite · sürükle → taşı
+              </span>
+              {data.kaldirilanBolgeler?.map((b) => (
+                <button
+                  key={b.id}
+                  onClick={() => bolgeKaldir(b.id, false)}
+                  title="Kaldırılan bölgeyi krokiye geri getir"
+                  className="rounded-lg bg-slate-800 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
+                >
+                  ↩ {b.ad} geri getir
+                </button>
+              ))}
+            </>
           )}
           <button
             onClick={toggleDuzenle}
@@ -1323,7 +1389,9 @@ export function SalonClient({ initial }: { initial: SalonOzet | null }) {
                   ? 'Masaları Birleştir'
                   : onay.tip === 'ode'
                     ? 'Hesabı Kapat'
-                    : 'Sil'}
+                    : onay.tip === 'bolgeSil'
+                      ? 'Bölgeyi Kaldır'
+                      : 'Sil'}
             </h3>
             <p className="mt-2 text-sm text-slate-300">
               {onay.tip === 'tasi' ? (
@@ -1345,10 +1413,16 @@ export function SalonClient({ initial }: { initial: SalonOzet | null }) {
                   <b className="text-emerald-300">{para(onay.masa.adisyon?.kalan ?? 0)}</b>{' '}
                   nakit olarak tahsil edilip adisyon kapatılsın mı?
                 </>
+              ) : onay.tip === 'bolgeSil' ? (
+                <>
+                  <b className="text-slate-100">{onay.bolge.ad}</b> bütün masalarıyla
+                  krokiden kaldırılsın mı? Eski hesaplar ve raporlar silinmez;
+                  istersen Krokiyi Düzenle ekranından geri getirebilirsin.
+                </>
               ) : (
                 <>
                   <b className="text-slate-100">{onay.masa.ad}</b> krokiden silinsin
-                  mi? (Adisyon geçmişi olan masa silinemez.)
+                  mi? Eski hesapları ve raporlar durur.
                 </>
               )}
             </p>
@@ -1362,7 +1436,7 @@ export function SalonClient({ initial }: { initial: SalonOzet | null }) {
               <button
                 onClick={onayUygula}
                 className={`rounded-lg px-4 py-2 text-sm font-semibold text-slate-900 ${
-                  onay.tip === 'sil'
+                  onay.tip === 'sil' || onay.tip === 'bolgeSil'
                     ? 'bg-rose-400 hover:bg-rose-300'
                     : 'bg-emerald-500 hover:bg-emerald-400'
                 }`}
@@ -1373,7 +1447,9 @@ export function SalonClient({ initial }: { initial: SalonOzet | null }) {
                     ? 'Birleştir'
                     : onay.tip === 'ode'
                       ? 'Öde & Kapat'
-                      : 'Sil'}
+                      : onay.tip === 'bolgeSil'
+                        ? 'Kaldır'
+                        : 'Sil'}
               </button>
             </div>
           </div>

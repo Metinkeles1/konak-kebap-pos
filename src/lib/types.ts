@@ -58,6 +58,7 @@ export type GelalOzet = {
 
 export type SalonOzet = {
   bolgeler: BolgeOzet[];
+  kaldirilanBolgeler?: { id: number; ad: string }[]; // eski snapshot'larda yok
   gelaller: GelalOzet[];
   ozet: {
     bos: number;

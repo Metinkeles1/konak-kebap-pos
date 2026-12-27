@@ -1,3 +1,4 @@
+import { GORUNUR_MASA } from './gorunur';
 import { Prisma } from '@prisma/client';
 import { db } from './db';
 import { kalanHesapla } from './hesap';
@@ -156,7 +157,7 @@ export async function getAdisyonDetay(masaId: number): Promise<AdisyonDetay | nu
 // (/api/masa/hedefler) → her masa açılışı tüm salonu sorgulamaz.
 export async function getHedefMasalar(haricMasaId: number): Promise<HedefMasa[]> {
   const masalar = await db.masa.findMany({
-    where: { id: { not: haricMasaId }, tip: 'masa' }, // kasa/mobilya taşıma hedefi olamaz
+    where: { AND: [GORUNUR_MASA, { id: { not: haricMasaId }, tip: 'masa' }] }, // kasa/mobilya taşıma hedefi olamaz
     orderBy: [{ bolge: { sira: 'asc' } }, { id: 'asc' }],
     include: {
       bolge: { select: { ad: true } },
